@@ -311,8 +311,9 @@ def flight_rates(sweeps: pd.DataFrame) -> dict[str, float]:
 
     Returns:
         Sweep counts, hit counts and hit rates per period and criterion, the
-        share of path gates that carried any velocity, and the number of path
-        gates.
+        share of path gates that carried any velocity, the mean over sweeps of
+        the strongest moving echo (a threshold-free secondary statistic), and
+        the number of path gates.
     """
     out: dict[str, float] = {}
     doppler = sweeps[sweeps["has_velocity"]] if len(sweeps) else sweeps
@@ -328,6 +329,8 @@ def flight_rates(sweeps: pd.DataFrame) -> dict[str, float]:
         out[f"velocity_coverage_{period}"] = (
             float(part["n_velocity_valid"].sum() / gates) if gates else np.nan
         )
+        peaks = part["max_refl_moving"].dropna() if count else []
+        out[f"mean_peak_dbz_{period}"] = float(np.mean(peaks)) if len(peaks) else np.nan
     out["mask_gates"] = float(doppler["n_gates"].median()) if len(doppler) else np.nan
     return out
 
@@ -371,6 +374,12 @@ def radar_summary(table: pd.DataFrame, site_id: str) -> dict[str, Any]:
                 pairs[f"{prefix}_rate_{criterion}_during"].to_numpy(),
                 pairs[f"{prefix}_rate_{criterion}_{control}"].to_numpy(),
             )
+    for control in ("prepost", "ctrlday"):
+        columns = [f"{prefix}_mean_peak_dbz_during", f"{prefix}_mean_peak_dbz_{control}"]
+        pairs = has_during.dropna(subset=columns)
+        summary["tests"][f"peak_dbz_vs_{control}"] = paired_permutation(
+            pairs[columns[0]].to_numpy(), pairs[columns[1]].to_numpy()
+        )
     return summary
 
 

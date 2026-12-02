@@ -106,6 +106,12 @@ VELOCITY_TOLERANCE = 1.0  # m/s
 POINT_NEIGHBOUR_DB = 6.0
 POINT_MAX_NEIGHBOURS = 3
 
+# Secondary, threshold-free statistic: the mean over Doppler sweeps of the
+# strongest echo in the path mask with |v| >= HIT_MIN_ABS_VELOCITY. It was
+# added after one smoke-test volume per radar showed that HIT_DBZ_MIN sits
+# near the TMSY noise floor, and before any flight-versus-control comparison
+# had been computed. HIT_DBZ_MIN itself was left as first written.
+
 # --- Prior estimate under test -------------------------------------------------
 PRIOR_RCS_M2 = 0.01
 PRIOR_DBZ_RANGE = (9.0, 14.0)

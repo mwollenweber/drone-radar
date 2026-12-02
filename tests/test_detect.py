@@ -130,6 +130,7 @@ def test_flight_rates_counts_only_doppler_sweeps():
             "n_loose": [3, 0, 5, 1, 0, 2],
             "n_gates": [10, 10, 10, 10, 10, 10],
             "n_velocity_valid": [5, 0, 0, 10, 0, 2],
+            "max_refl_moving": [12.0, np.nan, 40.0, 4.0, np.nan, 8.0],
         }
     )
     rates = detect.flight_rates(sweeps)
@@ -140,6 +141,8 @@ def test_flight_rates_counts_only_doppler_sweeps():
     assert rates["rate_strict_prepost"] == 0.0
     assert rates["rate_strict_ctrlday"] == 1.0
     assert rates["velocity_coverage_during"] == 0.25
+    assert rates["mean_peak_dbz_during"] == 12.0
+    assert rates["mean_peak_dbz_prepost"] == 4.0
 
 
 def test_flight_rates_empty():
