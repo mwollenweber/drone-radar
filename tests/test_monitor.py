@@ -3,6 +3,8 @@
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring
 
+from datetime import UTC, datetime
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -361,3 +363,19 @@ def test_tracker_drops_clusters_moving_faster_than_a_drone():
     slow.add(_sweep(30.0, [(LAT, LON)]))
     slow.add(_sweep(34.0, [(LAT + 0.004, LON)]))
     assert len(slow.add(_sweep(38.0, [(LAT + 0.004, LON)]))) == 1
+
+
+def test_status_line_says_the_monitor_is_waiting_not_stuck():
+    watcher = monitor.Monitor.__new__(monitor.Monitor)
+    watcher.states = {"KHDC": None, "TMSY": None}
+    watcher.latest = {"KHDC": datetime(2026, 12, 2, 20, 11, 56, tzinfo=UTC)}
+    watcher.alerts = 1
+    watcher.wet_until = 0.0
+    line = watcher.status(3, 120.0)
+    assert line.startswith("3 new volumes; newest: KHDC 20:11:56Z, TMSY none;")
+    assert "1 alert so far" in line
+    assert "next check in 120 s" in line
+    assert "suspended" not in line
+    watcher.wet_until = watcher.latest["KHDC"].timestamp() + 60.0
+    assert "detection suspended for precipitation" in watcher.status(0, 120.0)
+    assert watcher.status(1, 60.0).startswith("1 new volume;")

@@ -408,14 +408,19 @@ class Monitor:
         self.min_confidence = 0.0
         self.near_only = False
         self.wet_until = 0.0
+        self.latest: dict[str, datetime] = {}
 
-    def poll(self, now: datetime) -> None:
+    def poll(self, now: datetime) -> int:
         """Process every volume that has appeared since the last poll.
 
         Args:
             now: Current time (UTC).
+
+        Returns:
+            Number of new volumes processed.
         """
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
+        handled = 0
         for site_id in self.states:
             records = []
             for day in sorted({since.date(), now.date()}):
@@ -429,7 +434,36 @@ class Monitor:
             for record in fresh:
                 self.seen.add(record["key"])
                 self._process(site_id, record, now)
+                self.latest[site_id] = nexrad_key_time(record["key"])
+            handled += len(fresh)
             self._prune(site_id, now)
+        return handled
+
+    def status(self, handled: int, interval_s: float) -> str:
+        """Describe where the monitor stands after a poll.
+
+        Args:
+            handled: Number of new volumes the poll processed.
+            interval_s: Seconds until the next poll.
+
+        Returns:
+            One line giving the new-volume count, the newest volume seen from
+            each radar, whether detection is suspended for rain, the alert
+            count and when the next check happens.
+        """
+        newest = ", ".join(
+            f"{site_id} {self.latest[site_id]:%H:%M:%S}Z"
+            if site_id in self.latest
+            else f"{site_id} none"
+            for site_id in self.states
+        )
+        latest = max((moment.timestamp() for moment in self.latest.values()), default=0.0)
+        rain = "; detection suspended for precipitation" if latest <= self.wet_until else ""
+        return (
+            f"{handled} new volume{'' if handled == 1 else 's'}; newest: {newest}{rain}; "
+            f"{self.alerts} alert{'' if self.alerts == 1 else 's'} so far; "
+            f"next check in {interval_s:.0f} s (radars publish a volume every 5 to 10 minutes)"
+        )
 
     def watch(self, interval_s: float, once: bool) -> None:
         """Poll until interrupted, printing alerts as they arise.
@@ -446,9 +480,10 @@ class Monitor:
         )
         try:
             while True:
-                self.poll(datetime.now(UTC))
+                handled = self.poll(datetime.now(UTC))
                 if once:
                     break
+                log.info("Waiting: %s", self.status(handled, interval_s))
                 time.sleep(interval_s)
         except KeyboardInterrupt:
             log.info("Stopped")
