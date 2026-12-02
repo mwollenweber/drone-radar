@@ -1,0 +1,252 @@
+{
+  "generated_utc": "2026-12-02T16:09:25Z",
+  "thresholds": {
+    "HIT_DBZ_MIN": -5.0,
+    "HIT_DBZ_MAX": 30.0,
+    "HIT_MIN_ABS_VELOCITY": 1.0,
+    "MAX_DRONE_SPEED": 20.0,
+    "VELOCITY_TOLERANCE": 1.0,
+    "POINT_NEIGHBOUR_DB": 6.0,
+    "POINT_MAX_NEIGHBOURS": 3,
+    "PRECIP_DBZ": 20.0,
+    "PRECIP_AREA_FRACTION": 0.01,
+    "CONTROL_MINUTES": 60,
+    "PERMUTATION_RESAMPLES": 99999
+  },
+  "volumes": {
+    "KHDC": {
+      "read": 923,
+      "unreadable": 1
+    },
+    "TMSY": {
+      "read": 976,
+      "unreadable": 0
+    }
+  },
+  "radars": {
+    "KHDC": {
+      "flights_sampled": 30,
+      "flights_dropped_precip": 3,
+      "flights_dropped_no_radar": 0,
+      "flights_with_during_sweeps": 26,
+      "pooled": {
+        "strict": {
+          "during": {
+            "sweeps": 214,
+            "hits": 70,
+            "rate": 0.32710280373831774
+          },
+          "prepost": {
+            "sweeps": 598,
+            "hits": 173,
+            "rate": 0.28929765886287623
+          },
+          "ctrlday": {
+            "sweeps": 498,
+            "hits": 103,
+            "rate": 0.20682730923694778
+          }
+        },
+        "loose": {
+          "during": {
+            "sweeps": 214,
+            "hits": 131,
+            "rate": 0.6121495327102804
+          },
+          "prepost": {
+            "sweeps": 598,
+            "hits": 342,
+            "rate": 0.5719063545150501
+          },
+          "ctrlday": {
+            "sweeps": 498,
+            "hits": 213,
+            "rate": 0.42771084337349397
+          }
+        }
+      },
+      "tests": {
+        "strict_vs_prepost": {
+          "n_pairs": 26,
+          "mean_difference": 0.044439378305114956,
+          "p_greater": 0.26637,
+          "p_two_sided": 0.53274
+        },
+        "strict_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.14004965008001447,
+          "p_greater": 0.00713,
+          "p_two_sided": 0.01426
+        },
+        "loose_vs_prepost": {
+          "n_pairs": 26,
+          "mean_difference": 0.07437440969582676,
+          "p_greater": 0.17076,
+          "p_two_sided": 0.34152
+        },
+        "loose_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.1946995595123126,
+          "p_greater": 0.00448,
+          "p_two_sided": 0.00896
+        },
+        "peak_dbz_vs_prepost": {
+          "n_pairs": 20,
+          "mean_difference": 0.4940384020826908,
+          "p_greater": 0.14684,
+          "p_two_sided": 0.29368
+        },
+        "peak_dbz_vs_ctrlday": {
+          "n_pairs": 21,
+          "mean_difference": 1.8668915211772354,
+          "p_greater": 0.06465,
+          "p_two_sided": 0.1293
+        }
+      },
+      "post_hoc": {
+        "strict_prepost_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.09561027177489952,
+          "p_greater": 0.00826,
+          "p_two_sided": 0.01652
+        },
+        "loose_prepost_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.1203251498164858,
+          "p_greater": 0.04331,
+          "p_two_sided": 0.08662
+        }
+      }
+    },
+    "TMSY": {
+      "flights_sampled": 30,
+      "flights_dropped_precip": 3,
+      "flights_dropped_no_radar": 0,
+      "flights_with_during_sweeps": 23,
+      "pooled": {
+        "strict": {
+          "during": {
+            "sweeps": 242,
+            "hits": 95,
+            "rate": 0.3925619834710744
+          },
+          "prepost": {
+            "sweeps": 653,
+            "hits": 247,
+            "rate": 0.3782542113323124
+          },
+          "ctrlday": {
+            "sweeps": 478,
+            "hits": 193,
+            "rate": 0.40376569037656906
+          }
+        },
+        "loose": {
+          "during": {
+            "sweeps": 242,
+            "hits": 197,
+            "rate": 0.8140495867768595
+          },
+          "prepost": {
+            "sweeps": 653,
+            "hits": 501,
+            "rate": 0.7672281776416539
+          },
+          "ctrlday": {
+            "sweeps": 478,
+            "hits": 315,
+            "rate": 0.6589958158995816
+          }
+        }
+      },
+      "tests": {
+        "strict_vs_prepost": {
+          "n_pairs": 23,
+          "mean_difference": 0.04777374697459768,
+          "p_greater": 0.13285,
+          "p_two_sided": 0.2657
+        },
+        "strict_vs_ctrlday": {
+          "n_pairs": 23,
+          "mean_difference": 0.028961530348914993,
+          "p_greater": 0.3266,
+          "p_two_sided": 0.6532
+        },
+        "loose_vs_prepost": {
+          "n_pairs": 23,
+          "mean_difference": 0.0655964658983235,
+          "p_greater": 0.05802,
+          "p_two_sided": 0.11604
+        },
+        "loose_vs_ctrlday": {
+          "n_pairs": 23,
+          "mean_difference": 0.10067073679293638,
+          "p_greater": 0.03398,
+          "p_two_sided": 0.06796
+        },
+        "peak_dbz_vs_prepost": {
+          "n_pairs": 22,
+          "mean_difference": 0.23295447017954346,
+          "p_greater": 0.35273,
+          "p_two_sided": 0.70546
+        },
+        "peak_dbz_vs_ctrlday": {
+          "n_pairs": 22,
+          "mean_difference": -0.08066819562220383,
+          "p_greater": 0.53918,
+          "p_two_sided": 0.92166
+        }
+      },
+      "post_hoc": {
+        "strict_prepost_vs_ctrlday": {
+          "n_pairs": 24,
+          "mean_difference": -0.0076117075996125815,
+          "p_greater": 0.55522,
+          "p_two_sided": 0.88958
+        },
+        "loose_prepost_vs_ctrlday": {
+          "n_pairs": 24,
+          "mean_difference": 0.044029509607337314,
+          "p_greater": 0.24766,
+          "p_two_sided": 0.49532
+        }
+      }
+    }
+  },
+  "echo": {
+    "KHDC": {
+      "ctrlday": {
+        "velocity_coverage": 0.2356888236527574,
+        "median_peak_dbz": 5.0,
+        "p90_peak_dbz": 17.5
+      },
+      "during": {
+        "velocity_coverage": 0.2550335570469799,
+        "median_peak_dbz": 7.0,
+        "p90_peak_dbz": 20.0
+      },
+      "prepost": {
+        "velocity_coverage": 0.261455525606469,
+        "median_peak_dbz": 8.0,
+        "p90_peak_dbz": 21.0
+      }
+    },
+    "TMSY": {
+      "ctrlday": {
+        "velocity_coverage": 0.7311096541550566,
+        "median_peak_dbz": 2.5,
+        "p90_peak_dbz": 8.599999999999994
+      },
+      "during": {
+        "velocity_coverage": 0.868610054921842,
+        "median_peak_dbz": 2.0,
+        "p90_peak_dbz": 7.5
+      },
+      "prepost": {
+        "velocity_coverage": 0.8331143232588699,
+        "median_peak_dbz": 1.5,
+        "p90_peak_dbz": 8.5
+      }
+    }
+  }
+}

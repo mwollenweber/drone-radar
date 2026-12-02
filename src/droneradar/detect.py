@@ -380,7 +380,86 @@ def radar_summary(table: pd.DataFrame, site_id: str) -> dict[str, Any]:
         summary["tests"][f"peak_dbz_vs_{control}"] = paired_permutation(
             pairs[columns[0]].to_numpy(), pairs[columns[1]].to_numpy()
         )
+    # Post hoc diagnostic, added after the results were seen: do the two
+    # controls differ from each other? If they do, a gap between "during" and
+    # the no-flight-day control cannot be credited to the flight itself.
+    both = dry[(dry[f"{prefix}_sweeps_prepost"] > 0) & (dry[f"{prefix}_sweeps_ctrlday"] > 0)]
+    summary["post_hoc"] = {
+        f"{criterion}_prepost_vs_ctrlday": paired_permutation(
+            both[f"{prefix}_rate_{criterion}_prepost"].to_numpy(),
+            both[f"{prefix}_rate_{criterion}_ctrlday"].to_numpy(),
+        )
+        for criterion in CRITERIA
+    }
     return summary
+
+
+def describe_sweeps(sweeps: pd.DataFrame, analysed: set[str]) -> dict[str, Any]:
+    """Describe the echo under the flight paths, pooled by radar and period.
+
+    Args:
+        sweeps: Every scored sweep.
+        analysed: Flight ids that were not dropped.
+
+    Returns:
+        Per radar and period: the share of path gates on Doppler sweeps that
+        carried a velocity, and the median and 90th percentile of the
+        strongest moving echo per sweep.
+    """
+    kept = sweeps[sweeps["has_velocity"] & sweeps["flight_id"].isin(analysed)]
+    out: dict[str, Any] = {}
+    for (site_id, period), part in kept.groupby(["site", "period"]):
+        peaks = part["max_refl_moving"].dropna()
+        out.setdefault(site_id, {})[period] = {
+            "velocity_coverage": float(part["n_velocity_valid"].sum() / part["n_gates"].sum()),
+            "median_peak_dbz": float(peaks.median()) if len(peaks) else None,
+            "p90_peak_dbz": float(peaks.quantile(0.9)) if len(peaks) else None,
+        }
+    return out
+
+
+def flight_row(flight: Any, parts: list[np.ndarray], state: Any) -> dict[str, Any]:
+    """Build the radar-independent part of one flight's result row.
+
+    Args:
+        flight: Sampled flight row.
+        parts: Polyline parts, each an ``(n, 2)`` array of ``lon, lat``.
+        state: The flight window's precipitation verdict from
+            :func:`wet_windows`, or None if there is none.
+
+    Returns:
+        Identity, timing, path size, precipitation measures and the reason the
+        flight was dropped (empty if it was kept).
+    """
+    lon = np.concatenate([part[:, 0] for part in parts])
+    lat = np.concatenate([part[:, 1] for part in parts])
+    row: dict[str, Any] = {
+        "flight_id": flight.flight_id,
+        "serial": flight.serial,
+        "deployment_purpose": flight.deployment_purpose,
+        "takeoff_utc": iso_utc(flight.takeoff_utc),
+        "landing_utc": iso_utc(flight.landing_utc),
+        "socrata_takeoff_utc": iso_utc(flight.socrata_takeoff_utc),
+        "duration_s": round(flight.duration_s, 1),
+        "takeoff_latitude": flight.latitude,
+        "takeoff_longitude": flight.longitude,
+        "path_parts": len(parts),
+        "path_vertices": int(lon.size),
+        "path_length_m": round(sum(geometry.path_length_m(p[:, 0], p[:, 1]) for p in parts)),
+        "path_extent_m": round(
+            float(geometry.azimuth_range(lat.min(), lon.min(), lat.max(), lon.max())[1][0])
+        ),
+    }
+    row["precip_radar"] = state["precip_radar"] if state is not None else ""
+    row["precip_peak_khdc"] = state["precip_peak_khdc"] if state is not None else np.nan
+    row["precip_peak_tmsy"] = state["precip_peak_tmsy"] if state is not None else np.nan
+    if state is None or state["wet"] is None:
+        row["dropped"] = "no radar data"
+    elif state["wet"]:
+        row["dropped"] = "precipitation"
+    else:
+        row["dropped"] = ""
+    return row
 
 
 def run(data_dir: Path, results_dir: Path) -> None:
@@ -412,35 +491,8 @@ def run(data_dir: Path, results_dir: Path) -> None:
     rows = []
     for flight in sample.itertuples():
         parts = paths.get(flight.flight_id, [])
-        lon = np.concatenate([part[:, 0] for part in parts])
-        lat = np.concatenate([part[:, 1] for part in parts])
-        row: dict[str, Any] = {
-            "flight_id": flight.flight_id,
-            "serial": flight.serial,
-            "deployment_purpose": flight.deployment_purpose,
-            "takeoff_utc": iso_utc(flight.takeoff_utc),
-            "landing_utc": iso_utc(flight.landing_utc),
-            "socrata_takeoff_utc": iso_utc(flight.socrata_takeoff_utc),
-            "duration_s": round(flight.duration_s, 1),
-            "takeoff_latitude": flight.latitude,
-            "takeoff_longitude": flight.longitude,
-            "path_parts": len(parts),
-            "path_vertices": int(lon.size),
-            "path_length_m": round(sum(geometry.path_length_m(p[:, 0], p[:, 1]) for p in parts)),
-            "path_extent_m": round(
-                float(geometry.azimuth_range(lat.min(), lon.min(), lat.max(), lon.max())[1][0])
-            ),
-        }
         state = flight_wet.loc[flight.flight_id] if flight.flight_id in flight_wet.index else None
-        row["precip_radar"] = state["precip_radar"] if state is not None else ""
-        row["precip_peak_khdc"] = state["precip_peak_khdc"] if state is not None else np.nan
-        row["precip_peak_tmsy"] = state["precip_peak_tmsy"] if state is not None else np.nan
-        if state is None or state["wet"] is None:
-            row["dropped"] = "no radar data"
-        elif state["wet"]:
-            row["dropped"] = "precipitation"
-        else:
-            row["dropped"] = ""
+        row = flight_row(flight, parts, state)
         others = epoch[epoch["flight_id"] != flight.flight_id]
         for site_id, site in config.RADARS.items():
             prefix = site_id.lower()
@@ -464,9 +516,8 @@ def run(data_dir: Path, results_dir: Path) -> None:
     table = pd.DataFrame(rows)
     results_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(results_dir / "flights.csv", index=False, float_format="%.4f")
-    pd.concat(all_sweeps, ignore_index=True).to_csv(
-        results_dir / "sweeps.csv", index=False, float_format="%.3f"
-    )
+    scored = pd.concat(all_sweeps, ignore_index=True)
+    scored.to_csv(results_dir / "sweeps.csv", index=False, float_format="%.3f")
     summary = {
         "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),
         "thresholds": {
@@ -493,6 +544,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
             for site_id in config.RADARS
         },
         "radars": {site_id: radar_summary(table, site_id) for site_id in config.RADARS},
+        "echo": describe_sweeps(scored, set(table.loc[table["dropped"] == "", "flight_id"])),
     }
     (results_dir / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     for site_id, block in summary["radars"].items():
