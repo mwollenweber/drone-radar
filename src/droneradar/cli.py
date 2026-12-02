@@ -17,6 +17,7 @@ from droneradar import (
     monitor,
     plots,
     radar,
+    replay,
     verify,
 )
 
@@ -55,6 +56,10 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
         "model": (
             "train the detector on all flights, test it on held-out days, calibrate the monitor",
             model.run,
+        ),
+        "replay": (
+            "replay the monitor over the cached scans; count alerts and the flights they fall on",
+            replay.run,
         ),
     }
 

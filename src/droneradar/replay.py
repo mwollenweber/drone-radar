@@ -1,0 +1,295 @@
+"""Replay the monitor's alert rule over archived radar and count what it finds.
+
+The live monitor only reads new volumes. This step runs the same trained
+model, score threshold and cluster tracker over the scans the ``model`` step
+cached, then counts the alerts raised and the logged flights they fall on.
+
+Two things to keep in mind when reading the counts. The model file is used as
+it stands, so flights on training days were seen when the model and its
+threshold were fitted; the held-out counts are the ones to read. And the
+period around precipitation is left out before scoring, where the live monitor
+scores it and withdraws the alerts afterwards.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+
+from droneradar import config, geometry
+from droneradar.model import (
+    MODEL_FILE,
+    Dataset,
+    Logistic,
+    Timeline,
+    alert_totals,
+    load_dataset,
+    replay_city,
+)
+from droneradar.timeutil import iso_utc, nexrad_key_time
+
+log = logging.getLogger(__name__)
+
+REPLAY_FILE = "monitor_replay.json"
+REPLAY_FLIGHTS_FILE = "monitor_replay_flights.csv"
+
+# Per-flight counts. "sweeps" are armed sweeps in the period, "clusters" the
+# sweeps among them with an active cluster at the flight's path, and "alerts"
+# the alerts raised at the path. "after" is the cluster window after landing,
+# when an alert can still be completed by hits from the flight.
+_COUNTS = (
+    "sweeps_during",
+    "clusters_during",
+    "alerts_during",
+    "alerts_after",
+    "sweeps_control",
+    "clusters_control",
+    "alerts_control",
+)
+
+
+def cached_volumes(scan_dir: Path, site_id: str) -> tuple[list[str], list[float]]:
+    """List one radar's cached scans and the wet volumes among them.
+
+    Args:
+        scan_dir: Directory of cached scans, one subdirectory per radar.
+        site_id: Radar identifier.
+
+    Returns:
+        The volume names, and the start times (Unix seconds) of the volumes
+        with precipitation over the city.
+    """
+    names, wet = [], []
+    for path in sorted((scan_dir / site_id).glob("*.npz")):
+        name = path.name.removesuffix(".npz")
+        names.append(name)
+        with np.load(path) as archive:
+            precip = float(np.asarray(archive.get("precip")))
+        if precip > config.PRECIP_AREA_FRACTION:
+            wet.append(nexrad_key_time(name).timestamp())
+    return names, wet
+
+
+def at_path(clusters: list[Any], lat: np.ndarray, lon: np.ndarray) -> int:
+    """Count the clusters that lie at a flight's path.
+
+    Args:
+        clusters: Clusters from one sweep.
+        lat: Latitudes along the path.
+        lon: Longitudes along the path.
+
+    Returns:
+        How many are within :data:`config.BACKTEST_MATCH_M` of the path.
+    """
+    return sum(
+        geometry.local_distance_m(c.lat, c.lon, lat, lon).min() <= config.BACKTEST_MATCH_M
+        for c in clusters
+    )
+
+
+def match_flights(timeline: Timeline, data: Dataset) -> pd.DataFrame:
+    """Count one radar's clusters and alerts at each logged flight's path.
+
+    Args:
+        timeline: One threshold's output from :func:`droneradar.model.replay_city`.
+        data: Flights, paths and exclusions.
+
+    Returns:
+        One row per flight with ``flight_id``, ``train`` and the counts for
+        the flight itself ("during"), the cluster window after landing
+        ("after") and the control hour either side ("control").
+    """
+    times = np.array([moment for moment, _, _, _ in timeline])
+    margin = config.CONTROL_MINUTES * 60.0
+    window = config.CLUSTER_WINDOW_MIN * 60.0
+    rows = []
+    for flight in data.flights.itertuples():
+        lat, lon = data.paths[flight.flight_id]
+        row = dict.fromkeys(_COUNTS, 0)
+        lo, hi = np.searchsorted(times, [flight.takeoff - margin, flight.landing + margin])
+        for moment, armed, clusters, alerts in timeline[lo:hi]:
+            if not armed:
+                continue
+            period = data.period(flight, moment)
+            if period:
+                row[f"sweeps_{period}"] += 1
+                row[f"clusters_{period}"] += bool(at_path(clusters, lat, lon))
+                row[f"alerts_{period}"] += at_path(alerts, lat, lon)
+            elif flight.landing < moment <= flight.landing + window:
+                row["alerts_after"] += at_path(alerts, lat, lon)
+        rows.append({"flight_id": flight.flight_id, "train": bool(flight.train), **row})
+    return pd.DataFrame(rows, columns=["flight_id", "train", *_COUNTS])
+
+
+def summarise(table: pd.DataFrame) -> dict[str, int]:
+    """Total a per-flight table into the counts worth reporting.
+
+    Args:
+        table: Rows from :func:`match_flights`.
+
+    Returns:
+        How many flights could have been detected (an armed sweep while
+        airborne), how many had an alert or a cluster at their path, the same
+        for the control hours, and the sweep totals behind them.
+    """
+
+    def flights(mask: pd.Series) -> int:
+        return int(mask.sum())
+
+    return {
+        "flights": len(table),
+        "flights_scored_airborne": flights(table["sweeps_during"] > 0),
+        "flights_alerted_airborne": flights(table["alerts_during"] > 0),
+        "flights_alerted_airborne_or_just_after": flights(
+            table["alerts_during"] + table["alerts_after"] > 0
+        ),
+        "flights_with_cluster_airborne": flights(table["clusters_during"] > 0),
+        "flights_scored_control": flights(table["sweeps_control"] > 0),
+        "flights_alerted_control": flights(table["alerts_control"] > 0),
+        "flights_with_cluster_control": flights(table["clusters_control"] > 0),
+        "sweeps_during": int(table["sweeps_during"].sum()),
+        "sweeps_with_cluster_during": int(table["clusters_during"].sum()),
+        "sweeps_control": int(table["sweeps_control"].sum()),
+        "sweeps_with_cluster_control": int(table["clusters_control"].sum()),
+    }
+
+
+def split_summary(table: pd.DataFrame) -> dict[str, dict[str, int]]:
+    """Summarise a per-flight table overall and by train/test split.
+
+    Args:
+        table: Rows from :func:`match_flights`.
+
+    Returns:
+        :func:`summarise` for all flights, the held-out flights and the
+        training flights.
+    """
+    train = table["train"].astype(bool)
+    return {
+        "all_flights": summarise(table),
+        "held_out_flights": summarise(table[~train]),
+        "training_flights": summarise(table[train]),
+    }
+
+
+def replay_site(
+    site_id: str, record: dict[str, Any], scan_dir: Path, volumes: list[str], data: Dataset
+) -> tuple[dict[str, Any], pd.DataFrame]:
+    """Replay one radar with the model and threshold the monitor loads.
+
+    Args:
+        site_id: Radar identifier.
+        record: The radar's entry in the model file.
+        scan_dir: Directory of cached scans.
+        volumes: Volume names for this radar.
+        data: Flights, paths and exclusions, with the wet times set.
+
+    Returns:
+        The radar's summary and its per-flight table.
+    """
+    threshold = float(record["threshold"])
+    model = Logistic.from_dict(record["model"])
+    timeline = replay_city(site_id, scan_dir, volumes, data, model, thresholds=[threshold])[
+        threshold
+    ]
+    table = match_flights(timeline, data)
+    alerts, hours = alert_totals(timeline)
+    train_dates = set(data.flights.loc[data.flights["train"], "date"])
+    test_dates = set(data.flights.loc[~data.flights["train"], "date"])
+    summary = {
+        "threshold": threshold,
+        "volumes": len(volumes),
+        "sweeps_scored": len(timeline),
+        "sweeps_armed": sum(armed for _, armed, _, _ in timeline),
+        "armed_hours": round(hours, 2),
+        "alerts": alerts,
+        "alerts_per_hour": round(alerts / hours, 4) if hours else None,
+        "alerts_training_days": alert_totals(timeline, train_dates)[0],
+        "alerts_held_out_days": alert_totals(timeline, test_dates)[0],
+        **split_summary(table),
+    }
+    return summary, table.assign(site=site_id)
+
+
+def run(data_dir: Path, results_dir: Path) -> None:
+    """Replay the monitor over every cached scan and write the counts.
+
+    Args:
+        data_dir: Cache directory holding the flights, paths, radar plan and
+            the scans cached by the ``model`` step.
+        results_dir: Holds the model file; receives ``monitor_replay.json``
+            and ``monitor_replay_flights.csv`` (one row per flight and radar).
+
+    Raises:
+        RuntimeError: If there is no model file, or no cached scan for any
+            radar it has a model for.
+    """
+    model_path = results_dir / MODEL_FILE
+    model_file = json.loads(model_path.read_text(encoding="utf-8")) if model_path.exists() else {}
+    calibration = model_file.get("radars", {})
+    if not calibration:
+        raise RuntimeError(f"{model_path} not found or empty; run `drone-radar model` first")
+    scan_dir = data_dir / "scan"
+    cached = {
+        path.name: cached_volumes(scan_dir, path.name)
+        for path in sorted(scan_dir.glob("*"))
+        if path.is_dir()
+    }
+    sites = [s for s in config.RADARS if s in calibration and cached.get(s, ([], []))[0]]
+    if not sites:
+        raise RuntimeError(
+            f"no cached scans under {scan_dir} for {'/'.join(calibration)}; "
+            "run `drone-radar model` first"
+        )
+    data, _ = load_dataset(data_dir)
+    # Rain seen by any radar holds them all, as in the model step and the monitor.
+    data.wet_starts = np.sort(np.array([moment for _, wet in cached.values() for moment in wet]))
+    output: dict[str, Any] = {
+        "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),
+        "model_generated_utc": model_file.get("generated_utc"),
+        "flights": len(data.flights),
+        "volumes_wet": int(data.wet_starts.size),
+        "match_distance_m": config.BACKTEST_MATCH_M,
+        "just_after_landing_min": config.CLUSTER_WINDOW_MIN,
+        "radars": {},
+    }
+    tables = []
+    for site_id in sites:
+        summary, table = replay_site(
+            site_id, calibration[site_id], scan_dir, cached[site_id][0], data
+        )
+        output["radars"][site_id] = summary
+        tables.append(table)
+        everyone = summary["all_flights"]
+        log.info(
+            "%s: %d alerts in %.0f armed hours; %d of %d flights had an alert at their path "
+            "while airborne (%d counting the %.0f minutes after landing), %d in a control hour",
+            site_id,
+            summary["alerts"],
+            summary["armed_hours"],
+            everyone["flights_alerted_airborne"],
+            everyone["flights"],
+            everyone["flights_alerted_airborne_or_just_after"],
+            config.CLUSTER_WINDOW_MIN,
+            everyone["flights_alerted_control"],
+        )
+    per_flight = pd.concat(tables)
+    either = per_flight.groupby("flight_id", as_index=False).agg(
+        {"train": "first", **dict.fromkeys(_COUNTS, "sum")}
+    )
+    output["alerts"] = sum(summary["alerts"] for summary in output["radars"].values())
+    output["either_radar"] = split_summary(either)
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / REPLAY_FILE).write_text(json.dumps(output, indent=2), encoding="utf-8")
+    per_flight.to_csv(results_dir / REPLAY_FLIGHTS_FILE, index=False)
+    log.info(
+        "All radars: %d alerts; %d of %d flights had an alert at their path while airborne",
+        output["alerts"],
+        output["either_radar"]["all_flights"]["flights_alerted_airborne"],
+        len(data.flights),
+    )

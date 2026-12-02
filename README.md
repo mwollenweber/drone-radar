@@ -77,6 +77,23 @@ known launch sites no longer matches the model file, it logs a warning,
 because the area it watches then differs from the one the threshold was
 calibrated on.
 
+### Replaying old radar
+
+The monitor itself only reads new volumes. To run its alert rule (the same
+model, threshold and cluster tracker) over the radar already cached for the
+logged flights, and count the alerts and the flights they fall on:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full replay
+```
+
+It needs the scans cached by the `model` step and writes
+`results/monitor_replay.json` and `results/monitor_replay_flights.csv`. A
+flight counts as alerted when an alert is raised within 750 m of its path
+while it is airborne; alerts in the 12 minutes after landing and in the
+control hour either side are counted separately. Read the held-out counts:
+training-day flights were used to fit the model and its threshold.
+
 ### Rebuilding the model
 
 The monitor loads `results/monitor_model.json`. To rebuild it from every
@@ -111,6 +128,8 @@ logged flight (about 56 GB of radar):
   `plots.py`, `verify.py`: one module per pipeline step
 - `src/droneradar/monitor.py`, `tracking.py`: the live monitor and its
   cluster tracker
+- `src/droneradar/replay.py`: the monitor's alert rule replayed over cached
+  radar
 - `src/droneradar/grids.py`, `model.py`: per-gate features, the trained
   detector and its held-out test
 - `src/droneradar/envelope.py`: flight bounds measured from the logged paths

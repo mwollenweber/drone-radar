@@ -483,6 +483,9 @@ excluded 1 after a rebuild.
 - `results/model_flights.csv`: per-flight sweep and hit counts from the
   full-log test.
 - `results/model_sensitivity.json`: the synthetic-target sensitivity check.
+- `results/monitor_replay.json`, `results/monitor_replay_flights.csv`: the
+  monitor's alert rule replayed over all cached radar (`drone-radar replay`):
+  alerts raised, and the flights with an alert at their path.
 - `results/flight_envelope.json`: speed and reach measured from the logged
   paths, with the sources for each bound.
 

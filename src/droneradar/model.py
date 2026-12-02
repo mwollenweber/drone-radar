@@ -52,6 +52,10 @@ MODEL_FILE = "monitor_model.json"
 _MAX_WORKERS = 8
 _GAP_S = 900.0
 
+# One entry per replayed sweep: its time, whether the tracker was armed, the
+# active clusters and the clusters newly alerted on.
+Timeline = list[tuple[float, bool, list[Any], list[Any]]]
+
 
 def _sigmoid(value: np.ndarray) -> np.ndarray:
     """Logistic function, clipped so that it cannot overflow."""
@@ -624,7 +628,7 @@ def replay_city(
     model: Logistic,
     *,
     thresholds: list[float],
-) -> dict[float, list[tuple[float, bool, list[Any], int]]]:
+) -> dict[float, Timeline]:
     """Run the cluster tracker over the whole city at each candidate threshold.
 
     Args:
@@ -637,12 +641,13 @@ def replay_city(
 
     Returns:
         For each score threshold, one entry per sweep: its time, whether the
-        tracker was armed, the active clusters and the number of new alerts.
+        tracker was armed, the active clusters and the clusters newly alerted
+        on.
     """
     site = config.RADARS[site_id]
     cache = SectorCache(site, data.boundary, data.sites)
     trackers = {threshold: Tracker() for threshold in thresholds}
-    timeline: dict[float, list[tuple[float, bool, list[Any], int]]] = {t: [] for t in trackers}
+    timeline: dict[float, Timeline] = {t: [] for t in trackers}
     previous = 0.0
     for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
         found = cache.get(grid.tilt, grid.refl.shape)
@@ -657,12 +662,32 @@ def replay_city(
             hit = scores > threshold
             clusters = tracker.add(sweep_hits(grid, sector, hit))
             armed = tracker.armed(grid.time)
-            alerts = len(tracker.new_alerts(clusters)) if armed else 0
+            alerts = tracker.new_alerts(clusters) if armed else []
             timeline[threshold].append((grid.time, armed, clusters, alerts))
     return timeline
 
 
-def alert_rate(timeline: list[tuple[float, bool, list[Any], int]], dates: set[Any]) -> float:
+def alert_totals(timeline: Timeline, dates: set[Any] | None = None) -> tuple[int, float]:
+    """City-wide alerts and armed hours on a set of local dates.
+
+    Args:
+        timeline: One threshold's output from :func:`replay_city`.
+        dates: Local calendar dates to include; None for every date.
+
+    Returns:
+        The number of alerts and the hours the tracker was armed. Gaps longer
+        than the replay's reset gap do not count toward the hours.
+    """
+    kept = [
+        (moment, len(alerts))
+        for moment, armed, _, alerts in timeline
+        if armed and (dates is None or datetime.fromtimestamp(moment, LOCAL_TZ).date() in dates)
+    ]
+    gaps = np.diff(np.array([moment for moment, _ in kept]))
+    return sum(alerts for _, alerts in kept), float(gaps[gaps <= _GAP_S].sum() / 3600.0)
+
+
+def alert_rate(timeline: Timeline, dates: set[Any]) -> float:
     """City-wide alerts per armed hour on a set of local dates.
 
     Args:
@@ -672,22 +697,11 @@ def alert_rate(timeline: list[tuple[float, bool, list[Any], int]], dates: set[An
     Returns:
         Alerts per hour; NaN if the tracker was never armed on those dates.
     """
-    kept = [
-        (moment, alerts)
-        for moment, armed, _, alerts in timeline
-        if armed and datetime.fromtimestamp(moment, LOCAL_TZ).date() in dates
-    ]
-    if len(kept) < 2:
-        return float("nan")
-    times = np.array([moment for moment, _ in kept])
-    gaps = np.diff(times)
-    hours = gaps[gaps <= _GAP_S].sum() / 3600.0
-    return float(sum(alerts for _, alerts in kept) / hours) if hours else float("nan")
+    alerts, hours = alert_totals(timeline, dates)
+    return alerts / hours if hours else float("nan")
 
 
-def evaluate_city(
-    timeline: list[tuple[float, bool, list[Any], int]], data: Dataset, train: bool
-) -> dict[str, Any]:
+def evaluate_city(timeline: Timeline, data: Dataset, train: bool) -> dict[str, Any]:
     """Score one threshold's clusters against the logged flight paths.
 
     Args:
