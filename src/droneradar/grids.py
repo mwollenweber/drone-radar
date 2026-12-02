@@ -268,11 +268,17 @@ def gate_features(
 
 
 class FeatureStream:
-    """Feeds sweeps in time order and returns features once a baseline exists."""
+    """Feeds sweeps in time order and returns features once a baseline exists.
+
+    Attributes:
+        baseline: Median reflectivity and velocity-valid share per gate used
+            for the most recent features, or None before the first.
+    """
 
     def __init__(self) -> None:
         """Start with no history."""
         self._history: dict[float, deque[SweepGrid]] = {}
+        self.baseline: tuple[np.ndarray, np.ndarray] | None = None
 
     def push(self, grid: SweepGrid) -> tuple[np.ndarray, np.ndarray] | None:
         """Add a sweep and compute its gate features from the sweeps before it.
@@ -297,6 +303,7 @@ class FeatureStream:
             valid = np.isfinite(np.stack([past.velocity for past in history])).mean(axis=0)
             filled = np.where(np.isfinite(refl), refl, config.EMPTY_GATE_DBZ)
             base = np.where(np.isfinite(refl).any(axis=0), np.median(filled, axis=0), np.nan)
+            self.baseline = (base, valid)
             result = gate_features(grid, base, valid)
         history.append(grid)
         return result
@@ -321,3 +328,33 @@ def sweep_hits(grid: SweepGrid, sector: Sector, hit: np.ndarray) -> SweepHits:
         grid.refl[hit].astype(float),
         grid.velocity[hit].astype(float),
     )
+
+
+def inject_target(
+    grid: SweepGrid, cell: tuple[int, int], dbz: float, speed: float, width: float = 1.0
+) -> SweepGrid:
+    """Add a synthetic point target to one gate of a sweep.
+
+    The target's power is added to whatever echo the gate already holds. Where
+    the target is at least as strong as that echo it also sets the gate's
+    velocity. Clutter filtering and censoring are not simulated, so this is an
+    optimistic picture of what a real target of that strength would do.
+
+    Args:
+        grid: The sweep (left unchanged).
+        cell: ``(radial, gate)`` index of the gate.
+        dbz: Reflectivity the target alone would produce.
+        speed: Radial velocity to give the target, m/s.
+        width: Spectrum width to give the target, m/s.
+
+    Returns:
+        A copy of the sweep with the target added.
+    """
+    refl, velocity, widths = grid.refl.copy(), grid.velocity.copy(), grid.width.copy()
+    existing = refl[cell]
+    if not np.isfinite(existing) or dbz >= existing:
+        velocity[cell] = speed
+        widths[cell] = width
+    power = 10.0 ** (dbz / 10.0) + (10.0 ** (existing / 10.0) if np.isfinite(existing) else 0.0)
+    refl[cell] = 10.0 * np.log10(power)
+    return SweepGrid(grid.time, grid.tilt, refl, velocity, widths)

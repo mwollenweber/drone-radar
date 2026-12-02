@@ -34,6 +34,8 @@ from droneradar.grids import (
     Sector,
     SweepGrid,
     build_sector,
+    gate_features,
+    inject_target,
     load_scan,
     scan_to_cache,
     sweep_hits,
@@ -161,6 +163,39 @@ def auc(positive: np.ndarray, negative: np.ndarray) -> float:
     ranks = stats.rankdata(np.concatenate([positive, negative]))
     total = ranks[: len(positive)].sum() - len(positive) * (len(positive) + 1) / 2.0
     return float(total / (len(positive) * len(negative)))
+
+
+def auc_interval(bags: pd.DataFrame) -> list[float]:
+    """Bootstrap a 95% interval for the bag-level AUC by resampling flights.
+
+    Sweeps from one flight are not independent, so whole flights are resampled.
+
+    Args:
+        bags: Bag table with ``flight_id``, ``period`` and ``score``.
+
+    Returns:
+        The 2.5th and 97.5th percentiles; NaNs if there are no flights.
+    """
+    groups = [
+        (
+            group.loc[group["period"] == "during", "score"].to_numpy(),
+            group.loc[group["period"] == "control", "score"].to_numpy(),
+        )
+        for _, group in bags.groupby("flight_id")
+    ]
+    if not groups:
+        return [float("nan"), float("nan")]
+    rng = np.random.default_rng(config.PERMUTATION_SEED)
+    values = []
+    for _ in range(config.AUC_BOOTSTRAP):
+        draw = rng.integers(0, len(groups), len(groups))
+        values.append(
+            auc(
+                np.concatenate([groups[i][0] for i in draw]),
+                np.concatenate([groups[i][1] for i in draw]),
+            )
+        )
+    return [float(v) for v in np.nanpercentile(values, [2.5, 97.5])]
 
 
 def likelihood_ratio(
@@ -309,7 +344,7 @@ class Dataset:
 
 def iter_sweeps(
     scan_dir: Path, site_id: str, volumes: list[str], wet_starts: np.ndarray
-) -> Iterator[tuple[SweepGrid, np.ndarray, np.ndarray]]:
+) -> Iterator[tuple[SweepGrid, np.ndarray, np.ndarray, Any]]:
     """Walk one radar's cached sweeps in time order with their gate features.
 
     Wet sweeps are skipped and do not enter any baseline.
@@ -321,7 +356,8 @@ def iter_sweeps(
         wet_starts: Sorted start times of wet volumes.
 
     Yields:
-        The sweep, its features and its usable-gate mask, for every dry sweep
+        The sweep, its features, its usable-gate mask and the baseline the
+        features were computed against, for every dry sweep
         that has a baseline.
     """
     stream = FeatureStream()
@@ -334,7 +370,7 @@ def iter_sweeps(
                 continue
             result = stream.push(grid)
             if result is not None:
-                yield grid, result[0], result[1]
+                yield grid, result[0], result[1], stream.baseline
 
 
 def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) -> np.ndarray:
@@ -365,8 +401,24 @@ def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) 
     ).buffered
 
 
+def _injected_rows(
+    grid: SweepGrid, mask: np.ndarray, baseline: Any, dbz: float, rng: np.random.Generator
+) -> np.ndarray:
+    """Feature rows for a path mask after adding a synthetic target to one of its gates."""
+    cells = np.argwhere(mask)
+    cell = tuple(cells[rng.integers(len(cells))])
+    speed = float(rng.choice([-1.0, 1.0]) * rng.uniform(config.HIT_MIN_ABS_VELOCITY, 15.0))
+    fake = inject_target(grid, cell, dbz, speed, width=float(rng.uniform(0.5, 3.0)))
+    features, usable = gate_features(fake, *baseline)
+    return features[mask & usable]
+
+
 def collect_bags(
-    site_id: str, scan_dir: Path, volumes: list[str], data: Dataset
+    site_id: str,
+    scan_dir: Path,
+    volumes: list[str],
+    data: Dataset,
+    inject_dbz: float | None = None,
 ) -> tuple[pd.DataFrame, np.ndarray]:
     """Gather the gates under every flight path, sweep by sweep.
 
@@ -375,6 +427,9 @@ def collect_bags(
         scan_dir: Directory of cached scans.
         volumes: Volume file names for this radar.
         data: Flights, paths and exclusions.
+        inject_dbz: If given, add a synthetic target of this strength to one
+            random path gate on every sweep taken while the flight was
+            airborne. Used only to measure sensitivity.
 
     Returns:
         A table with one row per (flight, sweep) "bag" giving its period, the
@@ -391,7 +446,10 @@ def collect_bags(
     bags: list[dict[str, Any]] = []
     rows: list[np.ndarray] = []
     offset = 0
-    for grid, features, usable in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
+    rng = np.random.default_rng(config.SPLIT_SEED)
+    for grid, features, usable, baseline in iter_sweeps(
+        scan_dir, site_id, volumes, data.wet_starts
+    ):
         if grid.tilt not in sectors:
             sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
         sector = sectors[grid.tilt]
@@ -418,6 +476,8 @@ def collect_bags(
                     np.ones(grid.refl.shape),
                 )["strict"]
             picked = features[masks[key] & usable]
+            if inject_dbz is not None and period == "during":
+                picked = _injected_rows(grid, masks[key], baseline, inject_dbz, rng)
             rows.append(picked)
             bags.append(
                 {
@@ -504,6 +564,7 @@ def evaluate_path(
             test.loc[test["period"] == "during", "score"].to_numpy(),
             test.loc[test["period"] == "control", "score"].to_numpy(),
         ),
+        "test_auc_ci95": auc_interval(test),
         "train_auc": auc(
             train.loc[train["period"] == "during", "score"].to_numpy(),
             train.loc[train["period"] == "control", "score"].to_numpy(),
@@ -519,10 +580,10 @@ def evaluate_path(
     return model, record, bags
 
 
-def replay_city(
+def score_thresholds(
     site_id: str, scan_dir: Path, volumes: list[str], data: Dataset, model: Logistic
-) -> dict[float, list[tuple[float, bool, list[Any], int]]]:
-    """Run the cluster tracker over the whole city at each candidate threshold.
+) -> list[float]:
+    """Pick candidate hit thresholds from the training-day score distribution.
 
     Args:
         site_id: Radar identifier.
@@ -532,23 +593,66 @@ def replay_city(
         model: Fitted gate model.
 
     Returns:
+        The scores at :data:`config.SCORE_QUANTILES` of a random sample of
+        usable city gates on training days, ascending and without repeats.
+    """
+    site = config.RADARS[site_id]
+    mask = CityMask(data.boundary)
+    train_dates = set(data.flights.loc[data.flights["train"], "date"])
+    rng = np.random.default_rng(config.SPLIT_SEED)
+    sectors: dict[float, Sector] = {}
+    sample: list[np.ndarray] = []
+    for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
+        if datetime.fromtimestamp(grid.time, LOCAL_TZ).date() not in train_dates:
+            continue
+        if grid.tilt not in sectors:
+            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
+        sector = sectors[grid.tilt]
+        if sector.lat.shape != grid.refl.shape:
+            continue
+        scores = model.score(features[usable & sector.in_city])
+        sample.append(scores[rng.uniform(size=scores.size) < config.SCORE_SAMPLE_FRACTION])
+    pooled = np.concatenate(sample) if sample else np.array([0.5])
+    return sorted({float(value) for value in np.quantile(pooled, config.SCORE_QUANTILES)})
+
+
+def replay_city(
+    site_id: str,
+    scan_dir: Path,
+    volumes: list[str],
+    data: Dataset,
+    model: Logistic,
+    *,
+    thresholds: list[float],
+) -> dict[float, list[tuple[float, bool, list[Any], int]]]:
+    """Run the cluster tracker over the whole city at each candidate threshold.
+
+    Args:
+        site_id: Radar identifier.
+        scan_dir: Directory of cached scans.
+        volumes: Volume file names for this radar.
+        data: Flights, paths and exclusions.
+        model: Fitted gate model.
+        thresholds: Score thresholds to run side by side.
+
+    Returns:
         For each score threshold, one entry per sweep: its time, whether the
         tracker was armed, the active clusters and the number of new alerts.
     """
     site = config.RADARS[site_id]
     mask = CityMask(data.boundary)
     sectors: dict[float, Sector] = {}
-    trackers = {threshold: Tracker() for threshold in config.SCORE_THRESHOLDS}
+    trackers = {threshold: Tracker() for threshold in thresholds}
     timeline: dict[float, list[tuple[float, bool, list[Any], int]]] = {t: [] for t in trackers}
     previous = 0.0
-    for grid, features, usable in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
+    for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
         if grid.tilt not in sectors:
             sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
         sector = sectors[grid.tilt]
         if sector.lat.shape != grid.refl.shape:
             continue
         if grid.time - previous > _GAP_S:
-            trackers = {threshold: Tracker() for threshold in config.SCORE_THRESHOLDS}
+            trackers = {threshold: Tracker() for threshold in thresholds}
         previous = grid.time
         scores = np.where(usable & sector.in_city, model.score(features), 0.0)
         for threshold, tracker in trackers.items():
@@ -741,16 +845,20 @@ def run(data_dir: Path, results_dir: Path) -> None:
         )
         split = bags.groupby("flight_id")["train"].first().rename("train")
         tables.append(summary.merge(split, on="flight_id").assign(site=site_id))
-        timeline = replay_city(site_id, data_dir / "scan", list(volumes), data, model)
-        rates = {t: alert_rate(timeline[t], train_dates) for t in config.SCORE_THRESHOLDS}
-        within = [t for t in config.SCORE_THRESHOLDS if rates[t] <= config.TARGET_ALERTS_PER_HOUR]
-        threshold = min(within) if within else max(config.SCORE_THRESHOLDS)
+        thresholds = score_thresholds(site_id, data_dir / "scan", list(volumes), data, model)
+        timeline = replay_city(
+            site_id, data_dir / "scan", list(volumes), data, model, thresholds=thresholds
+        )
+        rates = {t: alert_rate(timeline[t], train_dates) for t in thresholds}
+        within = [t for t in thresholds if rates[t] <= config.TARGET_ALERTS_PER_HOUR]
+        threshold = min(within) if within else max(thresholds)
         city = evaluate_city(timeline[threshold], data, train=False)
         record.update(
             {
                 "model": model.to_dict(),
                 "threshold": threshold,
-                "train_alerts_per_hour_by_threshold": {str(t): rates[t] for t in rates},
+                "train_alerts_per_hour_by_threshold": {f"{t:.5f}": rates[t] for t in rates},
+                "train_city": evaluate_city(timeline[threshold], data, train=True),
                 "test_alerts_per_hour": alert_rate(timeline[threshold], test_dates),
                 "test_city": city,
                 "likelihood_ratio": city["likelihood_ratio"],
@@ -765,3 +873,43 @@ def run(data_dir: Path, results_dir: Path) -> None:
         pd.concat(tables).to_csv(
             results_dir / "model_flights.csv", index=False, float_format="%.0f"
         )
+
+
+def run_sensitivity(data_dir: Path, results_dir: Path) -> None:
+    """Measure how strong a return the pipeline needs in order to detect it.
+
+    A synthetic point target is added to one path gate on every sweep taken
+    while a flight was airborne, the model is refitted on the training days
+    and scored on the test days. Repeating this at several strengths shows
+    where detection would begin.
+
+    Args:
+        data_dir: Cache directory with flights, paths, plan and cached scans.
+        results_dir: Receives ``model_sensitivity.json``.
+    """
+    data, plan = load_dataset(data_dir)
+    scanned = scan_all(data_dir, plan, data.boundary)
+    wet = scanned[scanned["precip"] > config.PRECIP_AREA_FRACTION]
+    data.wet_starts = np.sort(
+        np.array([nexrad_key_time(name).timestamp() for name in wet["volume"]])
+    )
+    output: dict[str, Any] = {"generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")), "radars": {}}
+    for site_id in config.RADARS:
+        volumes = scanned.loc[(scanned["site"] == site_id) & (scanned["error"] == ""), "volume"]
+        levels = {}
+        for dbz in config.SENSITIVITY_DBZ:
+            bags, rows = collect_bags(site_id, data_dir / "scan", list(volumes), data, dbz)
+            _, record, _ = evaluate_path(bags, rows)
+            levels[f"{dbz:g}"] = {
+                "test_auc": record["test_auc"],
+                "test_auc_ci95": record["test_auc_ci95"],
+                "test_rate_during": record["test_model_hit"]["rate_during"],
+                "test_rate_control": record["test_model_hit"]["rate_control"],
+                "likelihood_ratio": record["test_model_hit"]["likelihood_ratio"],
+            }
+            log.info("%s injected %g dBZ: %s", site_id, dbz, json.dumps(levels[f"{dbz:g}"]))
+        output["radars"][site_id] = levels
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / "model_sensitivity.json").write_text(
+        json.dumps(output, indent=2), encoding="utf-8"
+    )

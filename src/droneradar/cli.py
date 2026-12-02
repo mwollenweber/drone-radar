@@ -33,6 +33,10 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
             "draw the report figures from the result tables",
             plots.run,
         ),
+        "sensitivity": (
+            "inject synthetic targets along flight paths to measure what could be detected",
+            model.run_sensitivity,
+        ),
         "model": (
             "train the detector on all flights, test it on held-out days, calibrate the monitor",
             model.run,

@@ -254,3 +254,33 @@ def test_evaluate_path_finds_a_planted_signal():
     assert record["test_model_hit"]["rate_control"] < 0.15
     assert record["all_flights_strict_rule"]["likelihood_ratio"] == 1.0
     assert {"score", "model_hit"} <= set(scored.columns)
+
+
+def test_inject_target_adds_power_and_sets_velocity_when_dominant():
+    refl = np.full((4, 5), np.nan)
+    velocity = np.full((4, 5), np.nan)
+    refl[0, 0], velocity[0, 0] = 10.0, 0.0
+    refl[1, 1], velocity[1, 1] = 30.0, 0.5
+    grid = _grid(0, refl, velocity)
+    empty = grids.inject_target(grid, (2, 2), 10.0, 5.0)
+    assert empty.refl[2, 2] == pytest.approx(10.0)
+    assert empty.velocity[2, 2] == 5.0
+    equal = grids.inject_target(grid, (0, 0), 10.0, -5.0)
+    assert equal.refl[0, 0] == pytest.approx(13.01, abs=0.01)
+    assert equal.velocity[0, 0] == -5.0
+    weaker = grids.inject_target(grid, (1, 1), 10.0, 5.0)
+    assert weaker.refl[1, 1] == pytest.approx(30.04, abs=0.01)
+    assert weaker.velocity[1, 1] == pytest.approx(0.5)
+    assert np.isnan(grid.refl[2, 2])  # the original sweep is untouched
+
+
+def test_feature_stream_exposes_its_baseline():
+    stream = grids.FeatureStream()
+    assert stream.baseline is None
+    for minute in range(0, 25, 5):
+        stream.push(_grid(minute, np.full((4, 5), 3.0), np.full((4, 5), 2.0)))
+    baseline = stream.baseline
+    assert baseline is not None
+    base, valid = baseline[0], baseline[1]
+    assert base == pytest.approx(np.full((4, 5), 3.0))
+    assert valid == pytest.approx(np.ones((4, 5)))

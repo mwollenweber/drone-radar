@@ -170,7 +170,14 @@ PATH_FALSE_ALARM = 0.05  # per-sweep false-alarm rate used for the path-level te
 # Monitor threshold: the lowest score threshold whose city-wide alert rate on
 # training days is within this budget, per radar.
 TARGET_ALERTS_PER_HOUR = 1.0
-SCORE_THRESHOLDS = (0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995)
+# Candidate thresholds are quantiles of the city-wide gate scores on training
+# days. (A fixed grid of score values was tried first; the fitted scores sit so
+# close to 0.5 that it stepped from 26 alerts per hour straight to none.)
+SCORE_QUANTILES = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9998, 0.9999, 0.99995, 0.99999)
+SCORE_SAMPLE_FRACTION = 0.1
+AUC_BOOTSTRAP = 500
+# Strengths of the synthetic target used to measure the pipeline's sensitivity.
+SENSITIVITY_DBZ = (-10.0, -5.0, 0.0, 5.0, 10.0, 15.0)
 # Precipitation: detection is suspended this long either side of a wet volume.
 PRECIP_HOLD_MIN = 30.0
 
