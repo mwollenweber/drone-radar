@@ -4,6 +4,7 @@
 # pylint: disable=missing-function-docstring
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -204,8 +205,28 @@ def test_format_alert_near_known_site_with_calibration():
     assert "NEAR a known NOPD launch site" in text
     assert "3 logged launches" in text
     assert "hits on 3 of 5" in text
+    assert "likelihood ratio 1 (the held-out estimate, 1.20, 95% CI 0.70 to 2.00" in text
     assert "not distinguishable from chance" in text
     assert "very low" in text
+
+
+def test_format_alert_states_a_ratio_whose_interval_excludes_one():
+    cluster = tracking.Cluster(1_796_000_000.0, LAT + 0.001, LON, 3, 5, 9.5, 4.2)
+    calibration = {"TMSY": {"likelihood_ratio": 2.0, "likelihood_ratio_ci95": [1.5, 3.0]}}
+    text = monitor.format_alert(cluster, "TMSY", _log(), calibration)
+    assert "x held-out likelihood ratio 2.00, 95% CI 1.50 to 3.00" in text
+    assert "chance" not in text
+
+
+def test_applied_ratio_is_one_unless_the_interval_excludes_one():
+    assert monitor.applied_ratio(None) == 1.0
+    khdc = {"likelihood_ratio": 2.7641884517586766, "likelihood_ratio_ci95": [0.35, 8.93]}
+    assert monitor.applied_ratio(khdc) == 1.0
+    edge = {"likelihood_ratio": 0.59, "likelihood_ratio_ci95": [0.32, 1.0]}
+    assert monitor.applied_ratio(edge) == 1.0
+    assert monitor.applied_ratio({"likelihood_ratio": 2, "likelihood_ratio_ci95": [1.5, 3]}) == 2.0
+    low = {"likelihood_ratio": 0.5, "likelihood_ratio_ci95": [0.3, 0.8]}
+    assert monitor.applied_ratio(low) == 0.5
 
 
 def test_format_alert_far_from_sites_without_calibration():
@@ -243,6 +264,8 @@ def test_confidence_and_near_known_site():
     assert monitor.confidence(here, "KHDC", log_model, calibration) == pytest.approx(
         monitor.posterior(prior, 2.0)
     )
+    spans_one = {"KHDC": {"likelihood_ratio": 2.76, "likelihood_ratio_ci95": [0.35, 8.93]}}
+    assert monitor.confidence(here, "KHDC", log_model, spans_one) == pytest.approx(prior)
     assert monitor.near_known_site(here, log_model)
     assert not monitor.near_known_site(away, log_model)
 
@@ -347,8 +370,15 @@ def test_describe_height_flags_a_beam_above_the_ceiling():
     assert monitor.describe_height(low_beam, "TMSY").startswith("between about")
     assert monitor.describe_height(high_beam, "TMSY").startswith("outside the flight envelope")
     record = monitor.alert_record(low_beam, "TMSY", _log(), {})
-    assert record["height_high_m"] == round(config.MAX_ALTITUDE_M)
+    assert record["status"] == "alert"
+    assert record["within_ceiling"]
+    assert record["height_high_m"] == round(config.MAX_ALTITUDE_MSL_M)
     assert record["beam_top_m"] > record["height_high_m"]
+    above = monitor.alert_record(high_beam, "TMSY", _log(), {})
+    assert not above["within_ceiling"]
+    assert above["height_low_m"] > config.MAX_ALTITUDE_MSL_M
+    assert above["height_high_m"] == above["beam_top_m"] > above["height_low_m"]
+    assert "ground taken as sea level" in monitor.describe_height(high_beam, "TMSY")
 
 
 def test_tracker_drops_clusters_moving_faster_than_a_drone():
@@ -367,15 +397,42 @@ def test_tracker_drops_clusters_moving_faster_than_a_drone():
 
 def test_status_line_says_the_monitor_is_waiting_not_stuck():
     watcher = monitor.Monitor.__new__(monitor.Monitor)
-    watcher.states = {"KHDC": None, "TMSY": None}
+    watcher.states = {"KHDC": SimpleNamespace(armed=True), "TMSY": SimpleNamespace(armed=True)}
     watcher.latest = {"KHDC": datetime(2026, 12, 2, 20, 11, 56, tzinfo=UTC)}
-    watcher.alerts = 1
-    watcher.wet_until = 0.0
+    watcher.counts = monitor.Counts(alerts=1)
+    watcher.rain = monitor.RainHold()
     line = watcher.status(3, 120.0)
     assert line.startswith("3 new volumes; newest: KHDC 20:11:56Z, TMSY none;")
     assert "1 alert so far" in line
     assert "next check in 120 s" in line
     assert "suspended" not in line
-    watcher.wet_until = watcher.latest["KHDC"].timestamp() + 60.0
+    assert "cannot alert yet" not in line
+    watcher.rain.add(watcher.latest["KHDC"].timestamp() - 60.0)
     assert "detection suspended for precipitation" in watcher.status(0, 120.0)
     assert watcher.status(1, 60.0).startswith("1 new volume;")
+    watcher.states["TMSY"].armed = False
+    assert "building history, cannot alert yet: TMSY;" in watcher.status(0, 120.0)
+
+
+def test_status_before_any_volume_does_not_claim_a_rain_hold():
+    watcher = monitor.Monitor.__new__(monitor.Monitor)
+    watcher.states = {"KHDC": SimpleNamespace(armed=False)}
+    watcher.latest = {}
+    watcher.counts = monitor.Counts()
+    watcher.rain = monitor.RainHold()
+    line = watcher.status(0, 120.0)
+    assert "suspended" not in line
+    assert "newest: KHDC none; building history, cannot alert yet: KHDC;" in line
+
+
+def test_tracker_forgets_a_period():
+    tracker = tracking.Tracker()
+    _quiet_history(tracker)
+    tracker.add(_sweep(30, [(LAT, LON)]))
+    tracker.add(_sweep(34, [(LAT, LON)]))
+    tracker.new_alerts([tracking.Cluster(34 * 60.0, LAT, LON, 3, 4, 8.0, 4.0)])
+    tracker.forget_between(28 * 60.0, 40 * 60.0)
+    # The two hits are gone, so a third is no longer enough, and the spot can alert again.
+    assert not tracker.add(_sweep(38, [(LAT, LON)]))
+    again = tracking.Cluster(45 * 60.0, LAT, LON, 3, 4, 8.0, 4.0)
+    assert tracker.new_alerts([again]) == [again]

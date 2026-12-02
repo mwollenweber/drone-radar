@@ -41,8 +41,18 @@ Polls the public radar bucket every two minutes for new KHDC and TMSY volumes
 and prints an alert for each suspected drone flight over New Orleans. Each
 alert gives the suspected location, a height range, velocity and direction,
 whether a known NOPD launch site is within 1 km, and a confidence. Alerts are
-also appended to `data/monitor/alerts.csv`. Detection is suspended while there
-is precipitation over the city.
+also appended to `data/monitor/alerts.csv`.
+
+On a fresh start it reads the previous two hours of volumes, because it
+cannot alert until each gate has a baseline and the tracker has a quiet
+period to compare against. The status line names any radar that is still
+building history. A volume that fails to download is retried on later polls,
+and a failed poll does not stop the monitor.
+
+Detection is suspended for 30 minutes after a volume with precipitation over
+the city, on both radars. Rain cannot be seen coming, so when it arrives any
+alert from the 30 minutes before it is printed again as `WITHDRAWN` and
+logged as a second row in `alerts.csv`.
 
 A suspected flight must fit the flight envelope: inside the NOPD police
 district boundary, within 3,250 m of a known launch site, low enough for the
@@ -51,10 +61,21 @@ radar beam to reach below 400 ft, and moving no faster than 20 m/s.
 **Read the confidence.** The held-out test in
 [REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
 detection on either radar. The monitor raises about 0.6 alerts per hour per
-radar, and almost none of them fall on a logged flight.
+radar, and almost none of them fall on a logged flight. Neither radar's
+held-out likelihood ratio is distinguishable from 1, so the confidence is the
+base rate of logged flights near the spot: at most 1.11% on the log as of
+2026-12-02, which is labelled "very low". The label is computed, not fixed,
+and would change if the log or a rebuilt model did.
 
 Options: `--once` (process what is available and exit), `--interval SECONDS`,
 `--min-confidence P` and `--near-known-only` (filters on what is printed).
+`drone-radar --radars KHDC monitor` watches one radar.
+
+The monitor keeps its own copy of the flight log in
+`data/monitor/flight_log.csv` and refreshes it once a day. If the number of
+known launch sites no longer matches the model file, it logs a warning,
+because the area it watches then differs from the one the threshold was
+calibrated on.
 
 ### Rebuilding the model
 
@@ -80,8 +101,9 @@ logged flight (about 56 GB of radar):
 
 ## Layout
 
-- `src/droneradar/config.py`: sources, radar constants and the pre-registered
-  detection thresholds
+- `src/droneradar/config.py`: sources, radar constants, the pre-registered
+  detection thresholds, and the later monitor and model settings (the module
+  docstring says which are which)
 - `src/droneradar/timeutil.py`: UTC conversion
 - `src/droneradar/geometry.py`: 4/3 earth beam model, path-to-gate mapping,
   radar equation

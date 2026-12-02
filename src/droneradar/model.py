@@ -724,6 +724,21 @@ def evaluate_city(
     return rate_summary(pd.DataFrame(rows), "active")
 
 
+def pick_threshold(rates: dict[float, float]) -> tuple[float, bool]:
+    """Choose the monitor's score threshold from the training-day alert rates.
+
+    Args:
+        rates: Candidate threshold mapped to its city-wide alerts per hour on
+            training days (NaN if the tracker was never armed).
+
+    Returns:
+        The lowest threshold within :data:`config.TARGET_ALERTS_PER_HOUR` and
+        True; or, if none is within it, the highest candidate and False.
+    """
+    within = [t for t, rate in rates.items() if rate <= config.TARGET_ALERTS_PER_HOUR]
+    return (min(within), True) if within else (max(rates), False)
+
+
 def load_dataset(data_dir: Path) -> tuple[Dataset, pd.DataFrame]:
     """Load the flights, paths and plan, and assign the train/test split.
 
@@ -856,8 +871,16 @@ def run(data_dir: Path, results_dir: Path) -> None:
             site_id, data_dir / "scan", list(volumes), data, model, thresholds=thresholds
         )
         rates = {t: alert_rate(timeline[t], train_dates) for t in thresholds}
-        within = [t for t in thresholds if rates[t] <= config.TARGET_ALERTS_PER_HOUR]
-        threshold = min(within) if within else max(thresholds)
+        threshold, within_budget = pick_threshold(rates)
+        if not within_budget:
+            log.warning(
+                "%s: no candidate threshold keeps training-day alerts within %.1f per hour; "
+                "using the highest, %.5f (%.2f per hour)",
+                site_id,
+                config.TARGET_ALERTS_PER_HOUR,
+                threshold,
+                rates[threshold],
+            )
         city = evaluate_city(timeline[threshold], data, train=False)
         record.update(
             {
@@ -867,6 +890,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
                     for tilt in config.LOWEST_TILTS[site_id]
                 },
                 "threshold": threshold,
+                "threshold_within_budget": within_budget,
                 "train_alerts_per_hour_by_threshold": {f"{t:.5f}": rates[t] for t in rates},
                 "train_city": evaluate_city(timeline[threshold], data, train=True),
                 "test_alerts_per_hour": alert_rate(timeline[threshold], test_dates),

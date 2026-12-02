@@ -285,17 +285,19 @@ def radial_alignment(lons: ArrayLike, lats: ArrayLike, azimuths_deg: ArrayLike) 
     return np.append(align, align[-1])
 
 
-def relative_azimuth(azimuth_deg: ArrayLike, centre_deg: float) -> FloatArray:
+def relative_azimuth(azimuth_deg: ArrayLike, centre_deg: ArrayLike) -> FloatArray:
     """Wrap azimuths into ``[-180, 180)`` around a centre direction.
 
     Args:
         azimuth_deg: Azimuths, degrees.
-        centre_deg: Direction that maps to zero, degrees.
+        centre_deg: Direction that maps to zero, degrees; one value, or an
+            array that broadcasts against ``azimuth_deg``.
 
     Returns:
         Signed angular offsets from the centre, degrees.
     """
-    return (np.asarray(azimuth_deg, dtype=float) - centre_deg + 180.0) % 360.0 - 180.0
+    offset = np.asarray(azimuth_deg, dtype=float) - np.asarray(centre_deg, dtype=float)
+    return (offset + 180.0) % 360.0 - 180.0
 
 
 def nearest_index(

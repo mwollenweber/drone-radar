@@ -449,20 +449,44 @@ class FlightLog:
         return float(max(self.duration_s[near].sum() / self.span_s, config.PRIOR_FLOOR))
 
 
-def load_flight_log(data_dir: Path, session: requests.Session) -> FlightLog:
-    """Load the Socrata flight log from cache, fetching it if needed.
+def load_flight_log(
+    data_dir: Path, session: requests.Session, max_age_s: float | None = None
+) -> FlightLog:
+    """Load the Socrata flight log for the monitor, refreshing a stale copy.
+
+    The monitor keeps its own copy under ``monitor/``, so refreshing it never
+    changes the ``flights/socrata.csv`` that the experiment steps were run on.
+    If the log cannot be fetched, the newest copy on disk is used instead.
 
     Args:
         data_dir: Cache directory.
-        session: HTTP session used if the log is not cached.
+        session: HTTP session used when the log has to be fetched.
+        max_age_s: Fetch again if the monitor's copy is older than this many
+            seconds; None accepts a copy of any age.
 
     Returns:
         The flight log summary.
+
+    Raises:
+        requests.RequestException: If the fetch fails and no copy is on disk.
+        ValueError: If the fetch returns no flights and no copy is on disk.
     """
-    cache = data_dir / "flights" / "socrata.csv"
-    if cache.exists():
+    cache = data_dir / "monitor" / "flight_log.csv"
+    limit_s = float("inf") if max_age_s is None else max_age_s
+    if cache.exists() and time.time() - cache.stat().st_mtime <= limit_s:
         return FlightLog(load_frame(cache))
-    frame = fetch_socrata(session)
+    try:
+        frame = fetch_socrata(session)
+        if frame.empty:
+            raise ValueError("the flight log source returned no flights")
+    except (requests.RequestException, ValueError) as exc:
+        fallback = cache if cache.exists() else data_dir / "flights" / "socrata.csv"
+        if not fallback.exists():
+            raise
+        log.warning(
+            "Could not refresh the flight log (%s: %s); using %s", type(exc).__name__, exc, fallback
+        )
+        return FlightLog(load_frame(fallback))
     cache.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(cache, index=False)
-    return FlightLog(frame)
+    return FlightLog(load_frame(cache))

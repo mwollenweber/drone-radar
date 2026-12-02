@@ -127,7 +127,8 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         Process exit status.
     """
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -137,6 +138,11 @@ def main(argv: list[str] | None = None) -> int:
     config.VOLUME_DIR = args.volume_dir
     if args.radars:
         wanted = [name.strip().upper() for name in args.radars.split(",")]
+        unknown = [name for name in wanted if name not in config.RADARS]
+        if unknown:
+            parser.error(
+                f"unknown radar id {', '.join(unknown)}; choose from {', '.join(config.RADARS)}"
+            )
         for name in [name for name in config.RADARS if name not in wanted]:
             del config.RADARS[name]
     if args.step == "monitor":

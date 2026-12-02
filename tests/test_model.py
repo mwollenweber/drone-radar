@@ -274,6 +274,22 @@ def test_inject_target_adds_power_and_sets_velocity_when_dominant():
     assert np.isnan(grid.refl[2, 2])  # the original sweep is untouched
 
 
+def test_feature_stream_forgets_a_period():
+    stream = grids.FeatureStream()
+    for minute in range(0, 30, 5):
+        stream.push(_grid(minute))
+    stream.forget_between(10 * 60.0, 20 * 60.0)
+    assert stream.push(_grid(30)) is None  # only 0, 5 and 25 remain: below the minimum
+    assert stream.push(_grid(35)) is not None
+
+
+def test_pick_threshold_takes_the_lowest_within_budget():
+    rates = {0.6: 5.0, 0.7: 0.9, 0.8: 0.1}
+    assert model.pick_threshold(rates) == (0.7, True)
+    assert model.pick_threshold({0.6: 5.0, 0.7: float("nan"), 0.8: 1.5}) == (0.8, False)
+    assert model.pick_threshold({0.6: config.TARGET_ALERTS_PER_HOUR}) == (0.6, True)
+
+
 def test_feature_stream_exposes_its_baseline():
     stream = grids.FeatureStream()
     assert stream.baseline is None

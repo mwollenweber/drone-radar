@@ -295,8 +295,13 @@ held-out days almost none of its alerts fell on a logged flight.
   flight days for training, 43 for testing. Every result below marked
   "held-out" uses only the 43 test days.
 - **Precipitation excluded.** Any sweep within 30 minutes of a volume with
-  precipitation over the city (626 volumes) is dropped from training and
-  testing. The monitor suspends detection in the same way and logs that it has.
+  precipitation over the city (626 volumes), before or after it and from
+  either radar, is dropped from training and testing. The monitor applies the
+  same rule as far as a live process can: it skips sweeps for 30 minutes after
+  a wet volume, and when a wet volume arrives it discards the sweeps from the
+  30 minutes before it and withdraws any alert raised in them (printed as
+  `WITHDRAWN` and logged as a second row). Those alerts are still printed
+  first, so the live alert rate can exceed the calibrated one just before rain.
 - **Flight envelope.** Detections must fit the bounds in the next section.
 - **Alert budget.** The monitor's score threshold is the lowest one that gave
   at most 1 alert per hour per radar on training days.
@@ -335,6 +340,15 @@ cluster whose hits move faster than 20 m/s is dropped.
 
 The second tilt of both radars is entirely above 400 ft over New Orleans.
 
+Two limits on these bounds:
+
+- Beam heights are above mean sea level and the ceiling is above ground. With
+  no terrain model, the ground is taken as sea level (`GROUND_MSL_M = 0`).
+- The 3,250 m distance and the 28 launch sites were measured from all 769
+  flights, including those on the 43 held-out days. The held-out results are
+  therefore not fully blind to the test flights. The leak favours detection,
+  so it does not weaken the null result.
+
 ### Confirmed: results
 
 At the flight path, per Doppler sweep. A "hit" is a sweep with a qualifying
@@ -357,9 +371,23 @@ The monitor, city-wide, on held-out days:
 | KHDC | 0.55 | 2 of 1,253 | 2 of 5,248 |
 | TMSY | 0.66 | 0 of 1,116 | 0 of 3,721 |
 
-A cluster counts as "at a logged path" within 750 m of it. A live run at
-2026-12-02T19:13Z processed the previous hour on both radars and raised no
-alerts.
+A cluster counts as "at a logged path" within 750 m of it.
+
+A live run at 2026-12-02T19:13Z processed the previous hour on both radars
+and raised no alerts. That is weak evidence. The monitor then read only 60
+minutes of history on a fresh start, and it cannot alert until each gate has a
+baseline (4 earlier sweeps of the same tilt) and the tracker then holds 3
+scored sweeps older than the 12-minute cluster window. In the slowest case,
+one low sweep per volume, that takes 45 minutes at 5-minute volumes, 56 at
+7-minute and 80 at 10-minute, so a 60-minute start could alert only near its
+end or not at all.
+
+A fresh start now reads 120 minutes. A second live run at 2026-12-02T21:01Z
+read 31 volumes from 19:03Z onward (12 KHDC, 19 TMSY). KHDC was first able to
+alert at its 19:42Z volume and TMSY at its 19:44Z volume, about 40 minutes in,
+so both were armed for all of the 30 minutes in which an alert may be printed.
+It raised no alerts. No flight is known to have been in the air during it, so
+it shows that the monitor runs, not what it detects.
 
 Sensitivity. A synthetic point target was added to one path gate on every
 airborne sweep, the model refitted and re-tested (`results/model_sensitivity.json`):
@@ -374,11 +402,18 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
 
 ### Inference
 
-- **The radars, not the model, are the limit.** On TMSY the pipeline would
-  notice a target as weak as 0 dBZ, and real flights score no higher than a
-  synthetic -10 dBZ target would. The radar equation predicted 2 to 15 dBZ, so
-  these drones are most likely below the beam or removed by clutter filtering
-  most of the time.
+- **For a drone moving along the beam, the radar return is the limit, not the
+  model.** On TMSY the pipeline would notice a moving target as weak as 0 dBZ,
+  and real flights score no higher than a synthetic -10 dBZ target would. The
+  radar equation predicted 2 to 15 dBZ, so one reading is that these drones
+  are below the beam or removed by clutter filtering most of the time.
+- **For a slow or hovering drone, the detector is a limit too, and that case
+  was never tested.** Gates with a radial speed under 1 m/s are discarded
+  before scoring (`HIT_MIN_ABS_VELOCITY`), and the synthetic target always
+  moves at 1 to 15 m/s along the beam. The median logged flight averages
+  1.15 m/s over the ground, and only part of that is along the beam. A drone
+  that hovers or moves slowly is therefore excluded by the detector itself,
+  however strong its return, and the sensitivity figures say nothing about it.
 - **KHDC's one favourable number is not reliable.** Its trained-model hit rate
   is higher while airborne (likelihood ratio 1.73), but the per-flight paired
   test is not significant (p = 0.19), its AUC interval includes chance, and at
@@ -399,13 +434,24 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
 
 ### What an alert reports
 
-Location; a height range from the bottom of the beam up to the 122 m ceiling;
-Doppler radial velocity and an apparent ground speed and heading fitted to how
-the hits moved; whether a known launch site is within 1 km; and a confidence.
-Each alert is also appended to `monitor/alerts.csv` in the data directory.
+Location; a height range from the bottom of the beam up to the 122 m ceiling,
+in metres above sea level with the ground taken as sea level; Doppler radial
+velocity and an apparent ground speed and heading fitted to how the hits
+moved; whether a known launch site is within 1 km; and a confidence. Each
+alert is also appended to `monitor/alerts.csv` in the data directory.
+
 Confidence is the share of the log's span with a logged flight launched within
-1 km of the spot, updated by the radar's held-out likelihood ratio (KHDC 2.76,
-interval 0.35 to 8.93; TMSY 1.00), so it is always very low.
+1 km of the spot, updated by the radar's held-out likelihood ratio only if
+that ratio's 95% interval excludes 1. Neither radar's does (KHDC 2.76,
+interval 0.35 to 8.93, from 2 sweeps against 2; TMSY 1.00), so the monitor
+applies a ratio of 1 on both and the confidence equals the base rate.
+
+On the log as cached on 2026-12-02 (742 flights, 2026-01-01 to 2026-11-05)
+the highest base rate at any launch point is 1.11%, near 29.956, -90.075, so
+every alert is labelled "very low" (under 5%). Nothing in the code enforces
+that label. It follows the base rate, which the monitor now re-reads from the
+public log once a day, and it would follow a likelihood ratio whose interval
+excluded 1 after a rebuild.
 
 ### Not verified
 
@@ -421,6 +467,12 @@ interval 0.35 to 8.93; TMSY 1.00), so it is always very low.
 - Flights outside the public log, and anything flying from the 1.7% of launch
   locations outside the distance bound.
 - How far behind real time the bucket runs, and so how late alerts are.
+- Detection of a hovering or slow drone. See the second point under
+  Inference above.
+- Ground elevation. Heights compare a beam measured above sea level with a
+  ceiling defined above ground, taking the ground as sea level.
+- That the live rain hold reproduces the training exclusion. Alerts raised in
+  the 30 minutes before rain are withdrawn, not prevented.
 - The height, speed and heading in an alert. They describe the radar echo; no
   alert has been matched to a known aircraft.
 

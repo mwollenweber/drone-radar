@@ -3,8 +3,10 @@
 Each new volume is resampled onto a fixed grid over the city, every gate is
 scored by the trained model against that gate's own recent past, and a new,
 persistent cluster of high scores raises an alert. Detection is suspended
-while there is precipitation over the city. Every alert carries a confidence
-grounded in the model's held-out test, not in the alert's own appearance.
+around precipitation over the city: for a while after a wet volume, and, since
+rain cannot be seen coming, by withdrawing the alerts raised just before one.
+Every alert carries a confidence grounded in the model's held-out test, not in
+the alert's own appearance.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import logging
 import os
 import sys
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -25,13 +28,16 @@ import requests
 from droneradar import config, geometry, radar
 from droneradar.flights import FlightLog, load_flight_log
 from droneradar.grids import FeatureStream, SectorCache, scan_volume, sweep_hits
-from droneradar.model import MODEL_FILE, Logistic
+from droneradar.model import MODEL_FILE, Logistic, is_wet
 from droneradar.timeutil import iso_utc, nexrad_key_time
 from droneradar.tracking import Cluster, Tracker, load_boundary
 
 os.environ.setdefault("PYART_QUIET", "1")
 
 log = logging.getLogger(__name__)
+
+_LOG_MAX_AGE_S = config.FLIGHT_LOG_MAX_AGE_H * 3600.0
+_LOG_CHECK_S = 3600.0
 
 
 def posterior(prior: float, likelihood_ratio: float) -> float:
@@ -79,13 +85,31 @@ def percent(probability: float) -> str:
     return f"{probability:.2%}" if probability < 0.1 else f"{probability:.0%}"
 
 
+def applied_ratio(record: dict[str, Any] | None) -> float:
+    """Likelihood ratio the monitor may apply for one radar.
+
+    A held-out ratio whose 95% interval includes 1 is not distinguishable
+    from chance, so it is not allowed to move the base rate either way.
+
+    Args:
+        record: The radar's calibration record, or None if it has none.
+
+    Returns:
+        The held-out likelihood ratio if its interval excludes 1, else 1.0.
+    """
+    if not record:
+        return 1.0
+    low, high = record["likelihood_ratio_ci95"]
+    return 1.0 if low <= 1.0 <= high else float(record["likelihood_ratio"])
+
+
 def confidence(
     cluster: Cluster, site_id: str, log_model: FlightLog, calibration: dict[str, Any]
 ) -> float:
     """Estimate the probability that a cluster is a logged-style NOPD flight.
 
     The base rate of logged flights launched near the spot is updated with
-    the radar's held-out likelihood ratio (1 if there is no calibration).
+    the radar's likelihood ratio from :func:`applied_ratio`.
 
     Args:
         cluster: The suspected flight.
@@ -96,8 +120,7 @@ def confidence(
     Returns:
         A probability between 0 and 1.
     """
-    record = calibration.get(site_id)
-    ratio = float(record["likelihood_ratio"]) if record else 1.0
+    ratio = applied_ratio(calibration.get(site_id))
     return posterior(log_model.base_rate(cluster.lat, cluster.lon), ratio)
 
 
@@ -115,6 +138,21 @@ def near_known_site(cluster: Cluster, log_model: FlightLog) -> bool:
     return nearest is not None and nearest[1] <= config.KNOWN_SITE_NEAR_M
 
 
+def load_model_file(results_dir: Path) -> dict[str, Any]:
+    """Read the model file, if the model step has been run.
+
+    Args:
+        results_dir: Directory holding the model file.
+
+    Returns:
+        The file's contents; empty if there is no file.
+    """
+    path = results_dir / MODEL_FILE
+    if not path.exists():
+        return {}
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 def load_calibration(results_dir: Path) -> dict[str, Any]:
     """Read the per-radar model records, if the model step has been run.
 
@@ -124,10 +162,7 @@ def load_calibration(results_dir: Path) -> dict[str, Any]:
     Returns:
         Radar id mapped to its calibration record; empty if there is no file.
     """
-    path = results_dir / MODEL_FILE
-    if not path.exists():
-        return {}
-    return json.loads(path.read_text(encoding="utf-8")).get("radars", {})
+    return load_model_file(results_dir).get("radars", {})
 
 
 _COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
@@ -158,6 +193,28 @@ def beam_band(cluster: Cluster, site_id: str) -> tuple[float, float]:
     return max(edges[0], 0.0), edges[1]
 
 
+def height_range(cluster: Cluster, site_id: str) -> tuple[float, float, bool]:
+    """Height range to report for a cluster, above mean sea level.
+
+    The 400 ft ceiling is above ground and the beam is measured above sea
+    level; the two are compared by taking the ground as sea level
+    (:data:`config.MAX_ALTITUDE_MSL_M`).
+
+    Args:
+        cluster: The suspected flight.
+        site_id: Radar that produced it.
+
+    Returns:
+        Lowest and highest height in metres, and whether the beam reaches
+        down to the ceiling. When it does, the range runs from the bottom of
+        the beam up to the ceiling: where a compliant drone could be. When the
+        whole beam is above the ceiling, the range is the beam itself.
+    """
+    low, high = beam_band(cluster, site_id)
+    within = low <= config.MAX_ALTITUDE_MSL_M
+    return low, min(high, config.MAX_ALTITUDE_MSL_M) if within else high, within
+
+
 def describe_height(cluster: Cluster, site_id: str) -> str:
     """Say what the radar and the flight rules together imply about height.
 
@@ -166,18 +223,23 @@ def describe_height(cluster: Cluster, site_id: str) -> str:
         site_id: Radar that produced it.
 
     Returns:
-        The height range a compliant drone could occupy inside the beam: from
-        the bottom of the beam up to the 400 ft ceiling, with the full beam
-        span for context.
+        The height range a compliant drone could occupy inside the beam, with
+        the full beam span for context, or a statement that the whole beam is
+        above the ceiling.
     """
-    low, high = beam_band(cluster, site_id)
+    beam_low, beam_high = beam_band(cluster, site_id)
+    low, high, within = height_range(cluster, site_id)
     ceiling = config.MAX_ALTITUDE_M
-    span = f"beam here spans {low:.0f} to {high:.0f} m"
-    if low > ceiling:
-        return f"outside the flight envelope: {span}, above the {ceiling:.0f} m (400 ft) ceiling"
+    span = f"beam here spans {beam_low:.0f} to {beam_high:.0f} m above sea level"
+    if not within:
+        return (
+            f"outside the flight envelope: {span}, above the {ceiling:.0f} m (400 ft) ceiling "
+            "with the ground taken as sea level"
+        )
     return (
-        f"between about {low:.0f} and {min(high, ceiling):.0f} m above sea level "
-        f"({span}; NOPD policy and FAA rules cap flight at {ceiling:.0f} m / 400 ft)"
+        f"between about {low:.0f} and {high:.0f} m above sea level "
+        f"({span}; NOPD policy and FAA rules cap flight at {ceiling:.0f} m / 400 ft above "
+        "ground, taken here as sea level)"
     )
 
 
@@ -230,19 +292,22 @@ def alert_record(
         calibration: Output of :func:`load_calibration`.
 
     Returns:
-        Time, radar, location, height band, velocities, heading, echo
-        strength, known-site proximity and confidence.
+        Status, time, radar, location, height range above sea level (see
+        :func:`height_range`), velocities, heading, echo strength, known-site
+        proximity and confidence.
     """
-    low, high = beam_band(cluster, site_id)
+    low, high, within = height_range(cluster, site_id)
     nearest = log_model.nearest_site(cluster.lat, cluster.lon)
     return {
+        "status": "alert",
         "time_utc": iso_utc(datetime.fromtimestamp(cluster.time, UTC)),
         "radar": site_id,
         "latitude": round(cluster.lat, 5),
         "longitude": round(cluster.lon, 5),
         "height_low_m": round(low),
-        "height_high_m": round(min(high, config.MAX_ALTITUDE_M)),
-        "beam_top_m": round(high),
+        "height_high_m": round(high),
+        "within_ceiling": within,
+        "beam_top_m": round(beam_band(cluster, site_id)[1]),
         "radial_velocity_m_s": round(cluster.radial_velocity, 2),
         "ground_speed_m_s": round(cluster.track_speed, 2),
         "heading_deg": round(cluster.track_heading, 1),
@@ -273,12 +338,17 @@ def format_alert(
     """
     record = calibration.get(site_id)
     prior = log_model.base_rate(cluster.lat, cluster.lon)
-    ratio = float(record["likelihood_ratio"]) if record else 1.0
     chance = confidence(cluster, site_id, log_model, calibration)
     if record:
         low, high = record["likelihood_ratio_ci95"]
-        basis = f"held-out likelihood ratio {ratio:.2f} (95% CI {low:.2f} to {high:.2f}"
-        basis += "; not distinguishable from chance)" if low <= 1.0 <= high else ")"
+        held_out = f"{float(record['likelihood_ratio']):.2f}, 95% CI {low:.2f} to {high:.2f}"
+        if applied_ratio(record) == 1.0:
+            basis = (
+                f"likelihood ratio 1 (the held-out estimate, {held_out}, "
+                "is not distinguishable from chance)"
+            )
+        else:
+            basis = f"held-out likelihood ratio {held_out}"
     else:
         basis = "no model calibration found, likelihood ratio assumed 1"
     nearest = log_model.nearest_site(cluster.lat, cluster.lon)
@@ -313,6 +383,29 @@ def format_alert(
     )
 
 
+def format_withdrawal(record: dict[str, Any], wet_start: float) -> str:
+    """Render the notice that withdraws an alert raised just before precipitation.
+
+    Args:
+        record: The alert's row from :func:`alert_record`.
+        wet_start: Start time of the wet volume, Unix seconds.
+
+    Returns:
+        A multi-line notice naming the alert and the reason.
+    """
+    stamp = iso_utc(datetime.fromtimestamp(wet_start, UTC))
+    return "\n".join(
+        [
+            f"=== WITHDRAWN: SUSPECTED DRONE FLIGHT {record['time_utc']} ===",
+            f"Radar:       {record['radar']}",
+            f"Location:    {record['latitude']:.5f}, {record['longitude']:.5f}",
+            f"Reason:      precipitation over the city in the volume starting {stamp}. "
+            f"Periods within {config.PRECIP_HOLD_MIN:.0f} minutes of a wet volume were left "
+            "out when the alert rate was calibrated, so disregard this alert",
+        ]
+    )
+
+
 def emit(text: str) -> None:
     """Print an alert to standard output.
 
@@ -335,6 +428,8 @@ class RadarState:
         stream: Rolling per-gate baseline.
         tracker: Cluster tracker.
         cache: Sector grids and the gates that fit the flight envelope.
+        armed: Whether the last scored sweep had enough history behind it for
+            an alert to be possible.
     """
 
     def __init__(self, record: dict[str, Any], cache: SectorCache) -> None:
@@ -349,6 +444,7 @@ class RadarState:
         self.stream = FeatureStream()
         self.tracker = Tracker()
         self.cache = cache
+        self.armed = False
 
     def clusters(self, grid: Any) -> list[Cluster]:
         """Score one sweep and return the clusters that are new enough to alert on.
@@ -370,7 +466,76 @@ class RadarState:
         sector, eligible = found
         features, usable = result
         hit = np.where(usable & eligible, self.model.score(features), 0.0) > self.threshold
-        return self.tracker.new_alerts(self.tracker.add(sweep_hits(grid, sector, hit)))
+        active = self.tracker.add(sweep_hits(grid, sector, hit))
+        self.armed = self.tracker.armed(grid.time)
+        return self.tracker.new_alerts(active)
+
+    def forget_between(self, start: float, end: float) -> None:
+        """Discard the sweeps in a period from the baseline and the tracker.
+
+        Args:
+            start: First time to discard, Unix seconds.
+            end: Last time to discard, Unix seconds.
+        """
+        self.stream.forget_between(start, end)
+        self.tracker.forget_between(start, end)
+        self.armed = False
+
+
+class RainHold:
+    """The wet volumes seen so far, from any radar.
+
+    A time is held when a wet volume started within
+    :data:`config.PRECIP_HOLD_MIN` of it, before or after: the rule the
+    training and test data were filtered with.
+
+    Attributes:
+        starts: Start times of the wet volumes, Unix seconds, ascending.
+    """
+
+    def __init__(self) -> None:
+        """Start with no wet volumes."""
+        self.starts: list[float] = []
+
+    @property
+    def until(self) -> float:
+        """Time the hold after the newest wet volume ends; minus infinity if none."""
+        return max(self.starts, default=float("-inf")) + config.PRECIP_HOLD_MIN * 60.0
+
+    def add(self, started: float) -> None:
+        """Record a wet volume, dropping those too old to matter.
+
+        Args:
+            started: Start time of the wet volume, Unix seconds.
+        """
+        horizon = max([started, *self.starts]) - config.MONITOR_RETAIN_MIN * 60.0
+        self.starts = sorted(moment for moment in {started, *self.starts} if moment >= horizon)
+
+    def covers(self, moment: float) -> bool:
+        """Report whether a time is within the hold of any wet volume.
+
+        Args:
+            moment: Time to test, Unix seconds.
+
+        Returns:
+            True if detection is suspended at that time.
+        """
+        return bool(is_wet(np.array([moment]), np.array(self.starts))[0])
+
+
+@dataclass
+class Counts:
+    """Running totals of one monitor run.
+
+    Attributes:
+        alerts: Alerts printed.
+        suppressed: Alerts held back by the confidence or known-site filter.
+        withdrawn: Printed alerts later withdrawn because rain followed.
+    """
+
+    alerts: int = 0
+    suppressed: int = 0
+    withdrawn: int = 0
 
 
 class Monitor:
@@ -379,39 +544,103 @@ class Monitor:
     def __init__(self, data_dir: Path, results_dir: Path) -> None:
         """Load the boundary, flight log and trained model.
 
+        Only radars that are both selected (:data:`config.RADARS`) and present
+        in the model file are monitored.
+
         Args:
             data_dir: Cache directory; volumes are kept under ``monitor/``.
             results_dir: Directory holding the model file.
 
         Raises:
-            RuntimeError: If the model file is missing.
+            RuntimeError: If the model file is missing, or holds no model for
+                any selected radar.
         """
         self.data_dir = data_dir
-        self.calibration = load_calibration(results_dir)
+        model_file = load_model_file(results_dir)
+        self.calibration = model_file.get("radars", {})
         if not self.calibration:
             raise RuntimeError(
                 f"{results_dir / MODEL_FILE} not found or empty; run `drone-radar model` first"
             )
+        wanted = [site_id for site_id in config.RADARS if site_id in self.calibration]
+        if not wanted:
+            raise RuntimeError(
+                f"{results_dir / MODEL_FILE} has a model for {'/'.join(self.calibration)} "
+                f"but not for {'/'.join(config.RADARS)}"
+            )
+        self.model_sites = model_file.get("bounds", {}).get("known_launch_sites")
         with requests.Session() as session:
             self.boundary = load_boundary(data_dir, session)
-            self.flight_log = load_flight_log(data_dir, session)
+            self.flight_log = load_flight_log(data_dir, session, _LOG_MAX_AGE_S)
+        self.log_checked = datetime.now(UTC)
         self.client = radar.s3_client()
-        known = self.flight_log.sites
-        launch = (np.array([s.lat for s in known]), np.array([s.lon for s in known]))
         self.states = {
-            site_id: RadarState(record, SectorCache(config.RADARS[site_id], self.boundary, launch))
-            for site_id, record in self.calibration.items()
+            site_id: RadarState(self.calibration[site_id], self._sector_cache(site_id))
+            for site_id in wanted
         }
+        self._check_sites()
         self.seen: set[str] = set()
-        self.alerts = 0
-        self.suppressed = 0
+        self.failures: dict[str, int] = {}
+        self.counts = Counts()
         self.min_confidence = 0.0
         self.near_only = False
-        self.wet_until = 0.0
+        self.rain = RainHold()
+        self.recent: list[tuple[float, dict[str, Any]]] = []
         self.latest: dict[str, datetime] = {}
+
+    def _sector_cache(self, site_id: str) -> SectorCache:
+        """Build one radar's sector grids around the log's known launch sites."""
+        known = self.flight_log.sites
+        launch = (np.array([s.lat for s in known]), np.array([s.lon for s in known]))
+        return SectorCache(config.RADARS[site_id], self.boundary, launch)
+
+    def _check_sites(self) -> None:
+        """Warn if the launch sites no longer match the ones the model was built with."""
+        known = len(self.flight_log.sites)
+        if self.model_sites is not None and known != self.model_sites:
+            log.warning(
+                "The flight log gives %d known launch sites but the alert threshold was "
+                "calibrated with %d, so the area watched differs from the one tested; "
+                "rebuild the model to recalibrate",
+                known,
+                self.model_sites,
+            )
+
+    def _refresh_flight_log(self, now: datetime) -> None:
+        """Re-read the flight log now and then, so sites and base rates follow it."""
+        if (now - self.log_checked).total_seconds() <= _LOG_CHECK_S:
+            return
+        self.log_checked = now
+        before = self.flight_log.sites
+        with requests.Session() as session:
+            self.flight_log = load_flight_log(self.data_dir, session, _LOG_MAX_AGE_S)
+        if self.flight_log.sites != before:
+            for site_id, state in self.states.items():
+                state.cache = self._sector_cache(site_id)
+            self._check_sites()
+
+    def _fresh(
+        self, site_id: str, since: datetime, now: datetime
+    ) -> list[tuple[datetime, str, dict[str, Any]]]:
+        """List one radar's volumes that have not been handled yet."""
+        records = []
+        for day in sorted({since.date(), now.date()}):
+            moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
+            records.extend(radar.list_day_live(self.client, site_id, moment))
+        stamped = [
+            (nexrad_key_time(record["key"]), site_id, record)
+            for record in records
+            if record["key"] not in self.seen
+        ]
+        return [item for item in stamped if item[0] >= since]
 
     def poll(self, now: datetime) -> int:
         """Process every volume that has appeared since the last poll.
+
+        Volumes from all radars are handled in one time order, so that rain
+        seen by one radar holds the other. A volume that cannot be listed or
+        downloaded is left for the next poll, along with the later volumes of
+        the same radar, so each radar's sweeps always arrive in order.
 
         Args:
             now: Current time (UTC).
@@ -419,23 +648,34 @@ class Monitor:
         Returns:
             Number of new volumes processed.
         """
+        self._refresh_flight_log(now)
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
-        handled = 0
+        queue: list[tuple[datetime, str, dict[str, Any]]] = []
         for site_id in self.states:
-            records = []
-            for day in sorted({since.date(), now.date()}):
-                moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
-                records.extend(radar.list_day_live(self.client, site_id, moment))
-            fresh = [
-                record
-                for record in sorted(records, key=lambda item: item["key"])
-                if record["key"] not in self.seen and nexrad_key_time(record["key"]) >= since
-            ]
-            for record in fresh:
-                self.seen.add(record["key"])
-                self._process(site_id, record, now)
-                self.latest[site_id] = nexrad_key_time(record["key"])
-            handled += len(fresh)
+            try:
+                queue.extend(self._fresh(site_id, since, now))
+            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+                log.warning(
+                    "Could not list %s volumes (%s: %s); will try again at the next poll",
+                    site_id,
+                    type(exc).__name__,
+                    exc,
+                )
+        handled = 0
+        waiting: set[str] = set()
+        for started, site_id, record in sorted(queue, key=lambda item: item[:2]):
+            if site_id in waiting:
+                continue
+            dest = self._fetch(site_id, record)
+            if dest is None:
+                if record["key"] not in self.seen:
+                    waiting.add(site_id)
+                continue
+            self.seen.add(record["key"])
+            self._score(site_id, dest, now)
+            self.latest[site_id] = started
+            handled += 1
+        for site_id in self.states:
             self._prune(site_id, now)
         return handled
 
@@ -448,8 +688,9 @@ class Monitor:
 
         Returns:
             One line giving the new-volume count, the newest volume seen from
-            each radar, whether detection is suspended for rain, the alert
-            count and when the next check happens.
+            each radar, whether detection is suspended for rain, which radars
+            do not have enough history to alert yet, the alert count and when
+            the next check happens.
         """
         newest = ", ".join(
             f"{site_id} {self.latest[site_id]:%H:%M:%S}Z"
@@ -458,19 +699,26 @@ class Monitor:
             for site_id in self.states
         )
         latest = max((moment.timestamp() for moment in self.latest.values()), default=0.0)
-        rain = "; detection suspended for precipitation" if latest <= self.wet_until else ""
+        rain = "; detection suspended for precipitation" if latest <= self.rain.until else ""
+        cold = [site_id for site_id, state in self.states.items() if not state.armed]
+        warming = f"; building history, cannot alert yet: {', '.join(cold)}" if cold else ""
+        alerts = self.counts.alerts
         return (
-            f"{handled} new volume{'' if handled == 1 else 's'}; newest: {newest}{rain}; "
-            f"{self.alerts} alert{'' if self.alerts == 1 else 's'} so far; "
+            f"{handled} new volume{'' if handled == 1 else 's'}; newest: {newest}{rain}{warming}; "
+            f"{alerts} alert{'' if alerts == 1 else 's'} so far; "
             f"next check in {interval_s:.0f} s (radars publish a volume every 5 to 10 minutes)"
         )
 
     def watch(self, interval_s: float, once: bool) -> None:
         """Poll until interrupted, printing alerts as they arise.
 
+        A poll that fails is logged and the next one goes ahead, so a network
+        fault does not end the monitor.
+
         Args:
             interval_s: Seconds between polls.
-            once: Process what is available now and return.
+            once: Process what is available now and return; a failed poll is
+                raised instead of retried.
         """
         log.info(
             "Monitoring %s over %d boundary polygons; %d known NOPD launch sites",
@@ -480,36 +728,72 @@ class Monitor:
         )
         try:
             while True:
-                handled = self.poll(datetime.now(UTC))
-                if once:
-                    break
-                log.info("Waiting: %s", self.status(handled, interval_s))
+                try:
+                    handled = self.poll(datetime.now(UTC))
+                except Exception:  # pylint: disable=broad-exception-caught
+                    if once:
+                        raise
+                    log.exception("Poll failed; will try again in %.0f s", interval_s)
+                else:
+                    if once:
+                        break
+                    log.info("Waiting: %s", self.status(handled, interval_s))
                 time.sleep(interval_s)
         except KeyboardInterrupt:
             log.info("Stopped")
-        log.info("Alerts printed: %d (suppressed by filters: %d)", self.alerts, self.suppressed)
+        if self.failures:
+            log.warning(
+                "%d volumes could not be downloaded and were not scored", len(self.failures)
+            )
+        log.info(
+            "Alerts printed: %d (withdrawn for rain: %d; suppressed by filters: %d)",
+            self.counts.alerts,
+            self.counts.withdrawn,
+            self.counts.suppressed,
+        )
 
-    def _process(self, site_id: str, record: dict[str, Any], now: datetime) -> None:
-        """Download one volume, score it and print any new alerts."""
-        dest = self.data_dir / "monitor" / site_id / record["key"].rsplit("/", 1)[-1]
-        radar.download(self.client, record["key"], int(record["size"]), dest)
+    def _fetch(self, site_id: str, record: dict[str, Any]) -> Path | None:
+        """Download one volume, or count the failed attempt and return None.
+
+        After :data:`config.MONITOR_MAX_ATTEMPTS` failures the volume is
+        marked as seen, so it stops holding up the volumes behind it.
+        """
+        key = record["key"]
+        dest = self.data_dir / "monitor" / site_id / key.rsplit("/", 1)[-1]
+        try:
+            radar.download(self.client, key, int(record["size"]), dest)
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            attempts = self.failures[key] = self.failures.get(key, 0) + 1
+            reason = f"{type(exc).__name__}: {exc}"
+            if attempts < config.MONITOR_MAX_ATTEMPTS:
+                log.warning(
+                    "Could not download %s (%s); attempt %d of %d, will retry at the next poll",
+                    dest.name,
+                    reason,
+                    attempts,
+                    config.MONITOR_MAX_ATTEMPTS,
+                )
+            else:
+                del self.failures[key]
+                self.seen.add(key)
+                log.error("Skipping %s after %d failed downloads (%s)", dest.name, attempts, reason)
+            return None
+        self.failures.pop(key, None)
+        return dest
+
+    def _score(self, site_id: str, dest: Path, now: datetime) -> None:
+        """Scan one downloaded volume, score it and print any new alerts."""
         grids, precip, error = scan_volume(str(dest), site_id, self.boundary)
         if error:
             log.warning("Could not read %s: %s", dest.name, error)
             return
-        started = nexrad_key_time(dest.name).timestamp()
         if precip > config.PRECIP_AREA_FRACTION:
-            if started > self.wet_until:
-                log.warning(
-                    "Precipitation over the city (%s, %.1f%% of the area): detection suspended",
-                    dest.name,
-                    100.0 * precip,
-                )
-            self.wet_until = max(self.wet_until, started + config.PRECIP_HOLD_MIN * 60.0)
+            self._rain(dest.name, precip)
         oldest = now.timestamp() - config.ALERT_MAX_AGE_MIN * 60.0
         state = self.states[site_id]
+        was_armed = state.armed
         for grid in grids:
-            if grid.time <= self.wet_until:
+            if self.rain.covers(grid.time):
                 continue
             for cluster in state.clusters(grid):
                 if cluster.time < oldest:
@@ -518,17 +802,63 @@ class Monitor:
                 if chance < self.min_confidence or (
                     self.near_only and not near_known_site(cluster, self.flight_log)
                 ):
-                    self.suppressed += 1
+                    self.counts.suppressed += 1
                     continue
-                self.alerts += 1
+                self.counts.alerts += 1
+                record = alert_record(cluster, site_id, self.flight_log, self.calibration)
                 emit(format_alert(cluster, site_id, self.flight_log, self.calibration))
-                self._log_alert(alert_record(cluster, site_id, self.flight_log, self.calibration))
+                self._log_alert(record)
+                self.recent.append((cluster.time, record))
+        if state.armed and not was_armed:
+            log.info("%s: enough history to raise alerts", site_id)
         log.info("%s: %d Doppler sweeps processed", dest.name, len(grids))
 
+    def _rain(self, name: str, precip: float) -> None:
+        """Apply the precipitation hold around one wet volume.
+
+        Sweeps from now until the hold ends are skipped as they arrive. The
+        hold also reaches back before the volume, which cannot be known in
+        advance: sweeps already scored in that period are discarded and any
+        alert raised in it is withdrawn.
+        """
+        started = nexrad_key_time(name).timestamp()
+        hold_s = config.PRECIP_HOLD_MIN * 60.0
+        if started > self.rain.until:
+            log.warning(
+                "Precipitation over the city (%s, %.1f%% of the area): detection suspended",
+                name,
+                100.0 * precip,
+            )
+        self.rain.add(started)
+        for state in self.states.values():
+            state.forget_between(started - hold_s, started + hold_s)
+        caught = [record for moment, record in self.recent if abs(moment - started) <= hold_s]
+        self.recent = [
+            item for item in self.recent if hold_s < abs(item[0] - started) <= 3.0 * hold_s
+        ]
+        for record in caught:
+            self.counts.withdrawn += 1
+            emit(format_withdrawal(record, started))
+            status = f"withdrawn: precipitation within {config.PRECIP_HOLD_MIN:.0f} min"
+            self._log_alert({**record, "status": status})
+
     def _log_alert(self, record: dict[str, Any]) -> None:
-        """Append one alert to the alert log, writing the header on first use."""
+        """Append one row to the alert log, writing the header on first use.
+
+        A log whose columns differ from the row's is set aside under a dated
+        name first, so rows never land under the wrong header.
+        """
         path = self.data_dir / "monitor" / config.ALERT_LOG_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            with path.open(encoding="utf-8", newline="") as handle:
+                header = next(csv.reader(handle), None)
+            if header != list(record):
+                kept = path.with_name(
+                    f"{path.stem}.{datetime.now(UTC):%Y%m%dT%H%M%SZ}{path.suffix}"
+                )
+                path.replace(kept)
+                log.warning("Alert log columns have changed; earlier rows moved to %s", kept.name)
         fresh = not path.exists()
         with path.open("a", encoding="utf-8", newline="") as handle:
             writer = csv.DictWriter(handle, fieldnames=list(record))

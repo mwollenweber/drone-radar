@@ -1,8 +1,16 @@
-"""Fixed inputs and pre-registered analysis thresholds.
+"""Fixed inputs and analysis thresholds.
 
-Every threshold in this module was written down before any radar data was
-looked at. The experiment allows a null result, so none of these values may be
-changed in response to what the analysis shows.
+The sections up to and including "Statistics" are pre-registered: every
+threshold in them was written down before any radar data was looked at, and
+none may be changed in response to what the analysis shows.
+
+The sections after that are not pre-registered. "Live monitor" was fixed
+before its backtest but after the first experiment's results were known.
+"Trained model" and "Flight envelope" were written after the fixed-rule
+monitor failed its backtest, and some of their values were chosen with radar
+results in view (see the note on ``SCORE_QUANTILES``). The distance bound and
+the known launch sites are measured from every logged flight, including those
+on held-out test days.
 """
 
 from __future__ import annotations
@@ -142,9 +150,22 @@ CLUSTER_MAX_QUIET_HITS = 1
 CLUSTER_MIN_QUIET_SWEEPS = 3
 ALERT_REFRACTORY_MIN = 30.0
 ALERT_MAX_AGE_MIN = 30.0
-MONITOR_PRIME_MIN = 60.0
+# History read on a fresh start. An alert needs BASELINE_MIN_SWEEPS earlier
+# sweeps for the per-gate baseline, then CLUSTER_MIN_QUIET_SWEEPS scored sweeps
+# that have aged past the cluster window. At one low sweep per 10 minute volume
+# that takes 80 minutes; 120 leaves the tracker armed for the whole of
+# ALERT_MAX_AGE_MIN. (This was 60 until review showed a fresh start could not
+# alert for most of its first hour. It is an operating setting, not a detection
+# threshold.)
+MONITOR_PRIME_MIN = 120.0
 MONITOR_RETAIN_MIN = 180.0
 MONITOR_INTERVAL_S = 120.0
+# A volume that cannot be downloaded is retried on later polls this many times
+# in all, then skipped so that it cannot hold up the volumes behind it.
+MONITOR_MAX_ATTEMPTS = 5
+# The monitor re-reads the public flight log when its own copy is older than
+# this, so that launch sites and base rates follow the log.
+FLIGHT_LOG_MAX_AGE_H = 24.0
 # Below this apparent ground speed the hits are reported as not having moved:
 # one 150 m gate over a 12 minute window is about 0.2 m/s.
 TRACK_MIN_SPEED = 0.5
@@ -186,6 +207,9 @@ LR_PRIOR_HITS = 2.0
 # Strengths of the synthetic target used to measure the pipeline's sensitivity.
 SENSITIVITY_DBZ = (-10.0, -5.0, 0.0, 5.0, 10.0, 15.0)
 # Precipitation: detection is suspended this long either side of a wet volume.
+# Live, "before" cannot be known in advance: when a wet volume arrives the
+# monitor discards the sweeps from this long before it and withdraws any alert
+# raised in them.
 PRECIP_HOLD_MIN = 30.0
 
 # --- Flight envelope: what a logged NOPD flight can look like -------------------
@@ -195,13 +219,18 @@ PRECIP_HOLD_MIN = 30.0
 # allowed by FAA regulations." 14 CFR 107.51(b) sets the same ceiling, with an
 # exception within 400 feet of a structure that is not modelled here.
 MAX_ALTITUDE_M = 400 * FEET_TO_M
+# Beam heights are above mean sea level and the ceiling is above ground. There
+# is no terrain model: the ground over the city is taken as sea level.
+GROUND_MSL_M = 0.0
+MAX_ALTITUDE_MSL_M = GROUND_MSL_M + MAX_ALTITUDE_M
 # Speed. The logs carry no speed and the policy sets none. 14 CFR 107.51(a)
 # allows 87 knots (44.7 m/s); the airframe's published top speed is 20 m/s, and
 # steps along logged paths stop at about 20 m (`drone-radar envelope`), so
 # MAX_DRONE_SPEED above (20 m/s) is used as the bound.
 FAA_MAX_SPEED_M_S = 87 * 0.514444
 # Distance. The farthest any logged flight went from its own launch point is
-# 3,249 m (`drone-radar envelope`), rounded up here.
+# 3,249 m (`drone-radar envelope`), rounded up here. That maximum, like the
+# list of known launch sites, comes from all logged flights, test days included.
 MAX_SITE_DISTANCE_M = 3250.0
 LOWEST_TILTS = {"KHDC": (0.3, 0.5), "TMSY": (0.3, 1.0)}
 

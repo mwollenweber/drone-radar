@@ -103,8 +103,7 @@ def _resample(volume: Any, sweep: int, sector: Sector) -> SweepGrid | None:
     """Pick the nearest radial for each sector bin and cut out the sector's gates."""
     rays = volume.get_slice(sweep)
     azimuth = volume.azimuth["data"][rays]
-    miss = np.abs(geometry.relative_azimuth(azimuth[None, :], 0.0) - sector.azimuth[:, None])
-    miss = np.minimum(miss, 360.0 - miss)
+    miss = np.abs(geometry.relative_azimuth(azimuth[None, :], sector.azimuth[:, None]))
     nearest = np.argmin(miss, axis=1)
     spacing = float(np.median(np.abs(np.diff(sector.azimuth))))
     found = miss[np.arange(sector.azimuth.size), nearest] <= 0.6 * spacing
@@ -312,6 +311,18 @@ class FeatureStream:
         history.append(grid)
         return result
 
+    def forget_between(self, start: float, end: float) -> None:
+        """Discard the sweeps in a period from every baseline.
+
+        Args:
+            start: First time to discard, Unix seconds.
+            end: Last time to discard, Unix seconds.
+        """
+        for tilt, history in self._history.items():
+            kept = [grid for grid in history if not start <= grid.time <= end]
+            if len(kept) != len(history):
+                self._history[tilt] = deque(kept, maxlen=config.BASELINE_MAX_SWEEPS)
+
 
 def sweep_hits(grid: SweepGrid, sector: Sector, hit: np.ndarray) -> SweepHits:
     """Turn a boolean grid of hit gates into located hits for the tracker.
@@ -370,6 +381,8 @@ class SectorCache:
     A gate is eligible when it is over the city, within
     :data:`config.MAX_SITE_DISTANCE_M` of a known NOPD launch site, and low
     enough that the bottom of the beam is at or below the altitude ceiling.
+    Beam heights are above mean sea level, so the ceiling is applied as
+    :data:`config.MAX_ALTITUDE_MSL_M`, which takes the ground as sea level.
     """
 
     def __init__(
@@ -411,7 +424,7 @@ class SectorCache:
                 geometry.local_distance_m(lat, lon, sector.lat, sector.lon)
                 <= config.MAX_SITE_DISTANCE_M
             )
-        return sector.in_city & near & (bottom <= config.MAX_ALTITUDE_M)[None, :]
+        return sector.in_city & near & (bottom <= config.MAX_ALTITUDE_MSL_M)[None, :]
 
     def get(self, tilt: float, shape: tuple[int, ...]) -> tuple[Sector, np.ndarray] | None:
         """Return the sector and eligibility mask for a tilt.

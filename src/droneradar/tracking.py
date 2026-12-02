@@ -223,6 +223,19 @@ class Tracker:
                 clusters.append(cluster)
         return clusters
 
+    def forget_between(self, start: float, end: float) -> None:
+        """Discard the sweeps and alerts in a period.
+
+        Used when precipitation arrives, so that hits from the period around
+        it cannot support a cluster or hold a spot in its refractory period.
+
+        Args:
+            start: First time to discard, Unix seconds.
+            end: Last time to discard, Unix seconds.
+        """
+        self._sweeps = deque(s for s in self._sweeps if not start <= s.time <= end)
+        self._alerted = [past for past in self._alerted if not start <= past.time <= end]
+
     def new_alerts(self, clusters: list[Cluster]) -> list[Cluster]:
         """Filter clusters down to those not already alerted on.
 
