@@ -21,6 +21,7 @@ from numpy.typing import NDArray
 
 from droneradar import config, geometry
 from droneradar.flights import load_paths
+from droneradar.radar import volume_root
 
 os.environ.setdefault("PYART_QUIET", "1")
 
@@ -399,7 +400,7 @@ def run(data_dir: Path) -> None:
                 for row in group.itertuples()
                 if row.flight_id in footprints
             ]
-            tasks.append((str(data_dir / local_path), site_id, jobs))
+            tasks.append((str(volume_root(data_dir) / local_path), site_id, jobs))
     log.info("Sampling %d volumes", len(tasks))
     records: list[dict[str, Any]] = []
     grouped: dict[tuple[str, str], list[SweepSample]] = {}

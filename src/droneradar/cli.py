@@ -7,7 +7,7 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from droneradar import backtest, config, detect, extract, flights, monitor, plots, radar, verify
+from droneradar import config, detect, extract, flights, model, monitor, plots, radar, verify
 
 log = logging.getLogger(__name__)
 
@@ -21,14 +21,6 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
             "check the data-source assumptions and stop if one fails",
             verify.run,
         ),
-        "flights": (
-            "fetch the flight log, sample flights, cache their paths",
-            lambda data, results: flights.run(data),
-        ),
-        "radar": (
-            "plan and download radar volumes for every window",
-            lambda data, results: radar.run(data),
-        ),
         "extract": (
             "sample gates under each path and screen for precipitation",
             lambda data, results: extract.run(data),
@@ -41,9 +33,9 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
             "draw the report figures from the result tables",
             plots.run,
         ),
-        "backtest": (
-            "replay cached volumes through the monitor and write its calibration",
-            backtest.run,
+        "model": (
+            "train the detector on all flights, test it on held-out days, calibrate the monitor",
+            model.run,
         ),
     }
 
@@ -57,10 +49,29 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="drone-radar", description=__doc__)
     parser.add_argument("--data-dir", type=Path, default=config.DEFAULT_DATA_DIR)
     parser.add_argument("--results-dir", type=Path, default=config.DEFAULT_RESULTS_DIR)
+    parser.add_argument(
+        "--volume-dir",
+        type=Path,
+        default=None,
+        help="directory holding the radar volume cache (default: the data directory)",
+    )
+    parser.add_argument(
+        "--radars",
+        default=None,
+        help="comma-separated radar ids to use (default: all configured)",
+    )
     parser.add_argument("-v", "--verbose", action="store_true", help="log at DEBUG level")
     sub = parser.add_subparsers(dest="step", required=True)
     for name, (text, _) in _steps().items():
         sub.add_parser(name, help=text)
+    fetch = sub.add_parser("flights", help="fetch the flight log, choose flights, cache paths")
+    fetch.add_argument(
+        "--all-flights", action="store_true", help="use every flight with a path, not a sample"
+    )
+    volumes = sub.add_parser("radar", help="plan and download radar volumes for every window")
+    volumes.add_argument(
+        "--no-control-days", action="store_true", help="skip the no-flight-day control windows"
+    )
     sub.add_parser("all", help="run the experiment steps in order (verify through plots)")
     watch = sub.add_parser(
         "monitor", help="watch new radar volumes and print an alert per suspected drone flight"
@@ -104,6 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     for noisy in ("botocore", "boto3", "urllib3", "s3transfer", "matplotlib"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    config.VOLUME_DIR = args.volume_dir
+    if args.radars:
+        wanted = [name.strip().upper() for name in args.radars.split(",")]
+        for name in [name for name in config.RADARS if name not in wanted]:
+            del config.RADARS[name]
     if args.step == "monitor":
         monitor.run(
             args.data_dir,
@@ -115,6 +131,14 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
     steps = _steps()
+    steps["flights"] = (
+        "",
+        lambda data, results: flights.run(data, getattr(args, "all_flights", False)),
+    )
+    steps["radar"] = (
+        "",
+        lambda data, results: radar.run(data, not getattr(args, "no_control_days", False)),
+    )
     names = list(EXPERIMENT_STEPS) if args.step == "all" else [args.step]
     for name in names:
         log.info("Step: %s", name)

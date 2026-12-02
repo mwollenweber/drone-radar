@@ -203,7 +203,9 @@ def timezone_check(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> dict[str, Any
     }
 
 
-def sample_flights(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFrame:
+def sample_flights(
+    socrata: pd.DataFrame, arcgis: pd.DataFrame, everything: bool = False
+) -> pd.DataFrame:
     """Draw the analysis sample, favouring long paths.
 
     Candidates are flights present in both sources that lasted at least
@@ -213,6 +215,9 @@ def sample_flights(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFrame:
     Args:
         socrata: Output of :func:`fetch_socrata`.
         arcgis: Output of :func:`fetch_arcgis_index`.
+        everything: Skip sampling and return every flight on the path layer
+            that has a path and a positive duration, whether or not Socrata
+            also lists it.
 
     Returns:
         The sampled flights, sorted by takeoff. Takeoff and landing instants
@@ -235,6 +240,7 @@ def sample_flights(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFrame:
             columns={"takeoff_utc": "socrata_takeoff_utc", "landing_utc": "socrata_landing_utc"}
         ),
         on="flight_id",
+        how="left" if everything else "inner",
     )
     duration = (merged["landing_utc"] - merged["takeoff_utc"]).dt.total_seconds()
     merged["duration_s"] = duration
@@ -243,6 +249,10 @@ def sample_flights(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFrame:
         & (merged["total_flight_time"] >= config.MIN_FLIGHT_SECONDS)
         & (merged["Shape__Length"] > 0)
     ].reset_index(drop=True)
+    if everything:
+        usable = merged[(duration > 0) & (merged["Shape__Length"] > 0)]
+        log.info("Using all %d flights that have a path", len(usable))
+        return usable.sort_values("takeoff_utc").reset_index(drop=True)
     weights = eligible["Shape__Length"].to_numpy(dtype=float)
     rng = np.random.default_rng(config.SAMPLE_SEED)
     count = min(config.SAMPLE_SIZE, len(eligible))
@@ -252,26 +262,36 @@ def sample_flights(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFrame:
     return sample
 
 
-def run(data_dir: Path) -> None:
-    """Fetch the flight log, sample flights and cache their path geometry.
+def run(data_dir: Path, everything: bool = False) -> None:
+    """Fetch the flight log, choose flights and cache their path geometry.
+
+    Path fetching resumes from any paths already cached.
 
     Args:
         data_dir: Cache directory; files are written under ``flights/``.
+        everything: Use every flight that has a path instead of a sample.
     """
     out = data_dir / "flights"
     out.mkdir(parents=True, exist_ok=True)
+    cache = out / "paths.json"
+    paths: dict[str, list[list[list[float]]]] = (
+        json.loads(cache.read_text(encoding="utf-8")) if cache.exists() else {}
+    )
     with requests.Session() as session:
         socrata = fetch_socrata(session)
         arcgis = fetch_arcgis_index(session)
-        sample = sample_flights(socrata, arcgis)
-        paths: dict[str, list[list[list[float]]]] = {}
-        for row in sample.itertuples():
-            paths[row.flight_id] = fetch_path(session, int(row.ObjectId))
-            time.sleep(_PAUSE_S)
-    socrata.to_csv(out / "socrata.csv", index=False)
-    arcgis.to_csv(out / "arcgis_index.csv", index=False)
-    sample.to_csv(out / "sample.csv", index=False)
-    (out / "paths.json").write_text(json.dumps(paths), encoding="utf-8")
+        sample = sample_flights(socrata, arcgis, everything)
+        socrata.to_csv(out / "socrata.csv", index=False)
+        arcgis.to_csv(out / "arcgis_index.csv", index=False)
+        sample.to_csv(out / "sample.csv", index=False)
+        for count, row in enumerate(sample.itertuples(), start=1):
+            if row.flight_id not in paths:
+                paths[row.flight_id] = fetch_path(session, int(row.ObjectId))
+                time.sleep(_PAUSE_S)
+            if count % 100 == 0:
+                cache.write_text(json.dumps(paths), encoding="utf-8")
+                log.info("Paths: %d of %d", count, len(sample))
+    cache.write_text(json.dumps(paths), encoding="utf-8")
     log.info("Wrote flight cache to %s", out)
 
 

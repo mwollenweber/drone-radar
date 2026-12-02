@@ -1,0 +1,323 @@
+"""Sector grids: one radar's fixed view of the city, and per-gate features.
+
+Every Doppler sweep is resampled onto the same (radial, gate) grid so that a
+gate can be compared with its own recent past.
+"""
+
+from __future__ import annotations
+
+import os
+from collections import deque
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from droneradar import config, geometry
+from droneradar.detect import neighbour_count
+from droneradar.extract import precip_measure
+from droneradar.geometry import FloatArray
+from droneradar.tracking import CityMask, SweepHits
+
+os.environ.setdefault("PYART_QUIET", "1")
+
+FEATURE_NAMES = ("z", "dz", "speed", "width", "new_valid", "neighbours")
+_MARGIN_DEG = 1.5
+_MARGIN_GATES = 3
+
+
+@dataclass(frozen=True)
+class Sector:
+    """The fixed (radial, gate) grid one radar uses to look at the city on one tilt.
+
+    Attributes:
+        azimuth: Centre azimuth of each radial bin, degrees.
+        gate_lo: Index of the first gate kept.
+        lat: Latitude of every cell.
+        lon: Longitude of every cell.
+        in_city: True where a cell is inside the city boundary.
+    """
+
+    azimuth: FloatArray
+    gate_lo: int
+    lat: FloatArray
+    lon: FloatArray
+    in_city: np.ndarray
+
+
+def build_sector(site: config.RadarSite, mask: CityMask, tilt: float) -> Sector:
+    """Lay out the canonical grid that covers the city from one radar.
+
+    Args:
+        site: Radar site.
+        mask: City boundary.
+        tilt: Nominal elevation angle of the sweep, degrees.
+
+    Returns:
+        The grid, identical for every sweep of this radar and tilt.
+    """
+    lats, lons = mask.vertices()
+    azimuth, ground = geometry.azimuth_range(site.latitude, site.longitude, lats, lons)
+    centre = float(np.degrees(np.angle(np.exp(1j * np.radians(azimuth)).mean())) % 360.0)
+    half = float(np.abs(geometry.relative_azimuth(azimuth, centre)).max()) + _MARGIN_DEG
+    spacing = config.RAY_SPACING_DEG[site.site_id]
+    offset = config.RAY_OFFSET_DEG[site.site_id]
+    first = np.floor((centre - half - offset) / spacing) * spacing + offset
+    bins = (first + spacing * np.arange(int(np.ceil(2 * half / spacing)) + 2)) % 360.0
+    slants = geometry.slant_range_m([ground.min(), ground.max()], tilt, site.antenna_msl_m)
+    bounds = geometry.gate_index(slants, config.FIRST_GATE_M[site.site_id], site.gate_m)
+    gate_lo = max(int(bounds[0]) - _MARGIN_GATES, 0)
+    gates = np.arange(gate_lo, int(bounds[1]) + _MARGIN_GATES + 1)
+    ranges = config.FIRST_GATE_M[site.site_id] + gates * site.gate_m
+    lat, lon = geometry.gate_positions(
+        site.latitude,
+        site.longitude,
+        bins,
+        geometry.ground_range_m(ranges, tilt, site.antenna_msl_m),
+    )
+    return Sector(azimuth=bins, gate_lo=gate_lo, lat=lat, lon=lon, in_city=mask.contains(lat, lon))
+
+
+@dataclass(frozen=True)
+class SweepGrid:
+    """One Doppler sweep resampled onto its sector grid.
+
+    Attributes:
+        time: Mean time of the sector's radials, Unix seconds.
+        tilt: Nominal elevation angle, degrees, rounded to 0.1.
+        refl: Reflectivity, dBZ, NaN where censored.
+        velocity: Radial velocity, m/s, NaN where censored.
+        width: Spectrum width, m/s, NaN where censored.
+    """
+
+    time: float
+    tilt: float
+    refl: np.ndarray
+    velocity: np.ndarray
+    width: np.ndarray
+
+
+def _resample(volume: Any, sweep: int, sector: Sector) -> SweepGrid | None:
+    """Pick the nearest radial for each sector bin and cut out the sector's gates."""
+    rays = volume.get_slice(sweep)
+    azimuth = volume.azimuth["data"][rays]
+    miss = np.abs(geometry.relative_azimuth(azimuth[None, :], 0.0) - sector.azimuth[:, None])
+    miss = np.minimum(miss, 360.0 - miss)
+    nearest = np.argmin(miss, axis=1)
+    spacing = float(np.median(np.abs(np.diff(sector.azimuth))))
+    found = miss[np.arange(sector.azimuth.size), nearest] <= 0.6 * spacing
+    if not found.any():
+        return None
+    picked = rays.start + nearest
+    gates = slice(sector.gate_lo, sector.gate_lo + sector.lat.shape[1])
+    blocks = {}
+    for name in ("reflectivity", "velocity", "spectrum_width"):
+        data = volume.fields[name]["data"][picked][:, gates].astype(np.float32)
+        block = np.ma.filled(data, np.nan)
+        if block.shape != sector.lat.shape:
+            return None
+        block[~found] = np.nan
+        blocks[name] = block
+    start = datetime.strptime(volume.time["units"].rsplit(" ", 1)[-1], "%Y-%m-%dT%H:%M:%SZ")
+    return SweepGrid(
+        time=start.replace(tzinfo=UTC).timestamp()
+        + float(np.mean(volume.time["data"][picked[found]])),
+        tilt=float(np.round(volume.fixed_angle["data"][sweep], 1)),
+        refl=blocks["reflectivity"],
+        velocity=blocks["velocity"],
+        width=blocks["spectrum_width"],
+    )
+
+
+def scan_volume(
+    path: str, site_id: str, boundary: list[np.ndarray]
+) -> tuple[list[SweepGrid], float, str]:
+    """Read one volume into sector grids and measure precipitation over the city.
+
+    Args:
+        path: Local path of the Level II file.
+        site_id: Radar identifier.
+        boundary: City boundary rings.
+
+    Returns:
+        The low-tilt Doppler sweeps in time order, the precipitation area
+        fraction, and an error message (empty if the volume was read).
+    """
+    import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    site = config.RADARS[site_id]
+    mask = CityMask(boundary)
+    try:
+        volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
+        ranges = volume.range["data"]
+        if (
+            abs(float(ranges[0]) - config.FIRST_GATE_M[site_id]) > 1.0
+            or abs(float(ranges[1] - ranges[0]) - site.gate_m) > 1.0
+        ):
+            return [], float("nan"), "unexpected gate layout"
+        precip = float(precip_measure(volume, site)["precip_fraction"])
+        fixed = np.round(volume.fixed_angle["data"], 1)
+        lowest = np.unique(fixed)[: config.N_LOWEST_TILTS]
+        grids = []
+        for sweep in np.flatnonzero(np.isin(fixed, lowest)):
+            rays = volume.get_slice(int(sweep))
+            if "velocity" not in volume.fields or bool(
+                np.ma.getmaskarray(volume.fields["velocity"]["data"][rays]).all()
+            ):
+                continue
+            grid = _resample(volume, int(sweep), build_sector(site, mask, float(fixed[sweep])))
+            if grid is not None:
+                grids.append(grid)
+    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+        return [], float("nan"), f"{type(exc).__name__}: {exc}"
+    return sorted(grids, key=lambda item: item.time), precip, ""
+
+
+def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str) -> dict[str, Any]:
+    """Scan one volume and store its sector grids, unless already stored.
+
+    Args:
+        path: Local path of the Level II file.
+        site_id: Radar identifier.
+        boundary: City boundary rings.
+        dest: Output ``.npz`` path.
+
+    Returns:
+        Record with the volume name, radar, precipitation fraction and error.
+    """
+    name = Path(path).name
+    if Path(dest).exists():
+        with np.load(dest) as archive:
+            precip = float(np.asarray(archive.get("precip")))
+        return {"site": site_id, "volume": name, "precip": precip, "error": ""}
+    grids, precip, error = scan_volume(path, site_id, boundary)
+    if not error:
+        arrays: dict[str, Any] = {
+            "precip": precip,
+            "time": np.array([grid.time for grid in grids]),
+            "tilt": np.array([grid.tilt for grid in grids]),
+        }
+        for i, grid in enumerate(grids):
+            arrays[f"refl_{i}"] = grid.refl.astype(np.float16)
+            arrays[f"velocity_{i}"] = grid.velocity.astype(np.float16)
+            arrays[f"width_{i}"] = grid.width.astype(np.float16)
+        Path(dest).parent.mkdir(parents=True, exist_ok=True)
+        np.savez_compressed(dest, **arrays)
+    return {"site": site_id, "volume": name, "precip": precip, "error": error}
+
+
+def load_scan(path: Path) -> list[SweepGrid]:
+    """Read sector grids written by :func:`scan_to_cache`.
+
+    Args:
+        path: ``.npz`` path.
+
+    Returns:
+        The sweeps in time order.
+    """
+    with np.load(path) as archive:
+        stored = {name: archive[name] for name in archive.files}
+    return [
+        SweepGrid(
+            time=float(moment),
+            tilt=float(stored["tilt"][i]),
+            refl=stored[f"refl_{i}"].astype(np.float32),
+            velocity=stored[f"velocity_{i}"].astype(np.float32),
+            width=stored[f"width_{i}"].astype(np.float32),
+        )
+        for i, moment in enumerate(stored["time"])
+    ]
+
+
+def gate_features(
+    grid: SweepGrid, base_refl: np.ndarray, base_valid: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    """Describe every gate of a sweep relative to that gate's recent past.
+
+    Args:
+        grid: The sweep.
+        base_refl: Median reflectivity of each gate over the baseline sweeps,
+            NaN where the gate was always empty.
+        base_valid: Share of baseline sweeps in which each gate had a velocity.
+
+    Returns:
+        Features shaped ``(radial, gate, len(FEATURE_NAMES))`` and a mask of
+        the gates worth scoring: those with a moving echo.
+    """
+    with np.errstate(invalid="ignore"):
+        speed = np.abs(grid.velocity)
+        usable = (
+            np.isfinite(grid.refl) & np.isfinite(speed) & (speed >= config.HIT_MIN_ABS_VELOCITY)
+        )
+    refl = np.where(np.isfinite(grid.refl), grid.refl, config.EMPTY_GATE_DBZ)
+    base = np.where(np.isfinite(base_refl), base_refl, config.EMPTY_GATE_DBZ)
+    features = np.stack(
+        [
+            refl,
+            refl - base,
+            np.nan_to_num(np.minimum(speed, 40.0)),
+            np.nan_to_num(grid.width),
+            1.0 - base_valid,
+            neighbour_count(grid.refl, config.POINT_NEIGHBOUR_DB).astype(float),
+        ],
+        axis=-1,
+    )
+    return features, usable
+
+
+class FeatureStream:
+    """Feeds sweeps in time order and returns features once a baseline exists."""
+
+    def __init__(self) -> None:
+        """Start with no history."""
+        self._history: dict[float, deque[SweepGrid]] = {}
+
+    def push(self, grid: SweepGrid) -> tuple[np.ndarray, np.ndarray] | None:
+        """Add a sweep and compute its gate features from the sweeps before it.
+
+        Args:
+            grid: The next sweep in time order.
+
+        Returns:
+            Output of :func:`gate_features`, or None while the tilt has fewer
+            than :data:`config.BASELINE_MIN_SWEEPS` earlier sweeps in the
+            baseline period.
+        """
+        history = self._history.setdefault(grid.tilt, deque(maxlen=config.BASELINE_MAX_SWEEPS))
+        while history and (
+            grid.time - history[0].time > config.BASELINE_MINUTES * 60.0
+            or history[0].refl.shape != grid.refl.shape
+        ):
+            history.popleft()
+        result = None
+        if len(history) >= config.BASELINE_MIN_SWEEPS:
+            refl = np.stack([past.refl for past in history])
+            valid = np.isfinite(np.stack([past.velocity for past in history])).mean(axis=0)
+            filled = np.where(np.isfinite(refl), refl, config.EMPTY_GATE_DBZ)
+            base = np.where(np.isfinite(refl).any(axis=0), np.median(filled, axis=0), np.nan)
+            result = gate_features(grid, base, valid)
+        history.append(grid)
+        return result
+
+
+def sweep_hits(grid: SweepGrid, sector: Sector, hit: np.ndarray) -> SweepHits:
+    """Turn a boolean grid of hit gates into located hits for the tracker.
+
+    Args:
+        grid: The sweep.
+        sector: The sweep's sector grid.
+        hit: True for each gate that counts as a hit.
+
+    Returns:
+        The hits with their positions, reflectivity and velocity.
+    """
+    return SweepHits(
+        grid.time,
+        grid.tilt,
+        sector.lat[hit],
+        sector.lon[hit],
+        grid.refl[hit].astype(float),
+        grid.velocity[hit].astype(float),
+    )

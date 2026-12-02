@@ -152,6 +152,31 @@ BACKTEST_BOOTSTRAP = 2000
 PRIOR_RADIUS_M = 1000.0
 PRIOR_FLOOR = 1e-5
 
+# --- Trained model (second iteration, after the fixed-rule monitor failed) ------
+# Canonical sector grid per radar, so a gate can be compared with its own past.
+RAY_SPACING_DEG = {"KHDC": 0.5, "TMSY": 1.0}
+RAY_OFFSET_DEG = {"KHDC": 0.25, "TMSY": 0.0}
+FIRST_GATE_M = {"KHDC": 2125.0, "TMSY": 0.0}
+# Per-gate baseline: the previous sweeps of the same tilt.
+BASELINE_MINUTES = 60.0
+BASELINE_MAX_SWEEPS = 12
+BASELINE_MIN_SWEEPS = 4
+EMPTY_GATE_DBZ = -10.0  # stands in for "no echo" when a gate's baseline is empty
+# Train on flights from 60% of flight days, test on the rest (split by local date).
+TRAIN_FRACTION = 0.6
+SPLIT_SEED = 20261202
+MODEL_L2 = 1.0
+PATH_FALSE_ALARM = 0.05  # per-sweep false-alarm rate used for the path-level test
+# Monitor threshold: the lowest score threshold whose city-wide alert rate on
+# training days is within this budget, per radar.
+TARGET_ALERTS_PER_HOUR = 1.0
+SCORE_THRESHOLDS = (0.6, 0.7, 0.8, 0.9, 0.95, 0.98, 0.99, 0.995)
+# Precipitation: detection is suspended this long either side of a wet volume.
+PRECIP_HOLD_MIN = 30.0
+
 # --- Paths ---------------------------------------------------------------------
 DEFAULT_DATA_DIR = Path("data")
 DEFAULT_RESULTS_DIR = Path("results")
+# Set by the CLI (--volume-dir) so that a second data directory can reuse the
+# radar volumes already cached by the first.
+VOLUME_DIR: Path | None = None

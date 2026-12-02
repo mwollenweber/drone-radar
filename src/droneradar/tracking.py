@@ -1,0 +1,274 @@
+"""Shared pieces of the monitor: the city boundary and the cluster tracker."""
+
+from __future__ import annotations
+
+import json
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import requests
+from matplotlib.path import Path as Polygon
+from numpy.typing import NDArray
+
+from droneradar import config, geometry
+from droneradar.geometry import FloatArray
+
+
+class CityMask:
+    """Point-in-polygon test for "over New Orleans".
+
+    Attributes:
+        polygons: Outer rings of the boundary, each an ``(n, 2)`` array of
+            ``lon, lat``.
+    """
+
+    def __init__(self, polygons: list[np.ndarray]) -> None:
+        """Build the mask.
+
+        Args:
+            polygons: Outer rings, each an ``(n, 2)`` array of ``lon, lat``.
+        """
+        self.polygons = [np.asarray(ring, dtype=float)[:, :2] for ring in polygons]
+        self._paths = [Polygon(ring) for ring in self.polygons]
+
+    def contains(self, lats: FloatArray, lons: FloatArray) -> NDArray[np.bool_]:
+        """Test which points fall inside the boundary.
+
+        Args:
+            lats: Latitudes, degrees north.
+            lons: Longitudes, degrees east.
+
+        Returns:
+            Boolean array with the shape of the inputs.
+        """
+        points = np.column_stack([np.ravel(lons), np.ravel(lats)])
+        inside = np.zeros(len(points), dtype=bool)
+        for path in self._paths:
+            inside |= path.contains_points(points)
+        return inside.reshape(np.shape(lats))
+
+    def vertices(self) -> tuple[FloatArray, FloatArray]:
+        """Return every boundary vertex.
+
+        Returns:
+            Tuple of latitudes and longitudes.
+        """
+        stacked = np.vstack(self.polygons)
+        return stacked[:, 1], stacked[:, 0]
+
+
+def parse_boundary(geojson: dict[str, Any]) -> list[np.ndarray]:
+    """Pull the outer rings out of a GeoJSON feature collection.
+
+    Args:
+        geojson: Feature collection of Polygon or MultiPolygon features.
+
+    Returns:
+        One ``(n, 2)`` array of ``lon, lat`` per outer ring. Holes are ignored.
+    """
+    rings: list[np.ndarray] = []
+    for feature in geojson.get("features", []):
+        shape = feature.get("geometry") or {}
+        if shape.get("type") == "Polygon":
+            rings.append(np.asarray(shape["coordinates"][0], dtype=float))
+        elif shape.get("type") == "MultiPolygon":
+            rings.extend(np.asarray(part[0], dtype=float) for part in shape["coordinates"])
+    return rings
+
+
+def load_boundary(data_dir: Path, session: requests.Session) -> list[np.ndarray]:
+    """Load the NOPD police district boundaries, fetching them once.
+
+    Args:
+        data_dir: Cache directory; the file is kept under ``monitor/``.
+        session: HTTP session used if the file is not cached yet.
+
+    Returns:
+        Outer rings of the eight districts.
+
+    Raises:
+        RuntimeError: If the source returns no polygons.
+    """
+    cache = data_dir / "monitor" / "police_districts.geojson"
+    if not cache.exists():
+        response = session.get(config.CITY_BOUNDARY_URL, params={"$limit": 100}, timeout=120)
+        response.raise_for_status()
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(response.text, encoding="utf-8")
+    rings = parse_boundary(json.loads(cache.read_text(encoding="utf-8")))
+    if not rings:
+        raise RuntimeError("city boundary source returned no polygons")
+    return rings
+
+
+@dataclass(frozen=True)
+class SweepHits:
+    """Strict-criterion hits over the city on one Doppler sweep.
+
+    Attributes:
+        time: Mean time of the sector's radials, seconds since the Unix epoch.
+        elevation: Mean elevation of the sweep, degrees.
+        lat: Latitude of each hit gate.
+        lon: Longitude of each hit gate.
+        dbz: Reflectivity of each hit gate, dBZ.
+        velocity: Radial velocity of each hit gate, m/s.
+    """
+
+    time: float
+    elevation: float
+    lat: FloatArray
+    lon: FloatArray
+    dbz: FloatArray
+    velocity: FloatArray
+
+
+@dataclass(frozen=True)
+class Cluster:
+    """A new, persistent group of hits: one suspected flight.
+
+    Attributes:
+        time: Time of the sweep that completed the cluster, Unix seconds.
+        lat: Mean latitude of the supporting hits.
+        lon: Mean longitude of the supporting hits.
+        sweeps_hit: Recent sweeps with a hit inside the cluster radius.
+        sweeps_seen: Recent sweeps examined.
+        peak_dbz: Strongest supporting hit, dBZ.
+        mean_speed: Mean absolute radial velocity of the supporting hits, m/s.
+    """
+
+    time: float
+    lat: float
+    lon: float
+    sweeps_hit: int
+    sweeps_seen: int
+    peak_dbz: float
+    mean_speed: float
+
+
+class Tracker:
+    """Turns per-sweep hits from one radar into clusters and alerts."""
+
+    def __init__(self) -> None:
+        """Start with no history."""
+        self._sweeps: deque[SweepHits] = deque()
+        self._alerted: list[Cluster] = []
+
+    def _split(self, now: float) -> tuple[list[SweepHits], list[SweepHits]]:
+        """Split history into the recent window and the quiet window before it."""
+        window = config.CLUSTER_WINDOW_MIN * 60.0
+        quiet = config.CLUSTER_QUIET_MIN * 60.0
+        recent = [s for s in self._sweeps if now - window <= s.time <= now]
+        before = [s for s in self._sweeps if now - window - quiet <= s.time < now - window]
+        return recent, before
+
+    def armed(self, now: float) -> bool:
+        """Report whether enough history exists to judge a spot as quiet.
+
+        Args:
+            now: Time of the latest sweep, Unix seconds.
+
+        Returns:
+            True once the quiet window holds enough sweeps.
+        """
+        return len(self._split(now)[1]) >= config.CLUSTER_MIN_QUIET_SWEEPS
+
+    def add(self, sweep: SweepHits) -> list[Cluster]:
+        """Add one sweep and return the clusters that are active at it.
+
+        Args:
+            sweep: Hits from the next sweep in time order.
+
+        Returns:
+            Active clusters, strongest support first, at most one per
+            cluster radius. Empty until the tracker is armed.
+        """
+        self._sweeps.append(sweep)
+        horizon = sweep.time - (config.CLUSTER_WINDOW_MIN + config.CLUSTER_QUIET_MIN + 5.0) * 60.0
+        while self._sweeps and self._sweeps[0].time < horizon:
+            self._sweeps.popleft()
+        recent, before = self._split(sweep.time)
+        if len(before) < config.CLUSTER_MIN_QUIET_SWEEPS or sweep.lat.size == 0:
+            return []
+        support = sum((_near_any(sweep, past) for past in recent), np.zeros(sweep.lat.size, int))
+        quiet_hits = sum((_near_any(sweep, past) for past in before), np.zeros(sweep.lat.size, int))
+        eligible = (support >= config.CLUSTER_MIN_SWEEPS) & (
+            quiet_hits <= config.CLUSTER_MAX_QUIET_HITS
+        )
+        clusters: list[Cluster] = []
+        taken = np.zeros(sweep.lat.size, dtype=bool)
+        for i in np.lexsort((-sweep.dbz, -support)):
+            if not eligible[i] or taken[i]:
+                continue
+            taken |= (
+                geometry.local_distance_m(sweep.lat[i], sweep.lon[i], sweep.lat, sweep.lon)
+                <= config.CLUSTER_RADIUS_M
+            )
+            clusters.append(_summarise(sweep, int(i), recent, int(support[i])))
+        return clusters
+
+    def new_alerts(self, clusters: list[Cluster]) -> list[Cluster]:
+        """Filter clusters down to those not already alerted on.
+
+        A cluster is dropped if an alert was raised within twice the cluster
+        radius during the refractory period.
+
+        Args:
+            clusters: Output of :meth:`add`.
+
+        Returns:
+            Clusters to alert on now.
+        """
+        fresh = []
+        for cluster in clusters:
+            cutoff = cluster.time - config.ALERT_REFRACTORY_MIN * 60.0
+            self._alerted = [past for past in self._alerted if past.time >= cutoff]
+            repeat = any(
+                geometry.local_distance_m(cluster.lat, cluster.lon, [past.lat], [past.lon])[0]
+                <= 2.0 * config.CLUSTER_RADIUS_M
+                for past in self._alerted
+            )
+            if not repeat:
+                self._alerted.append(cluster)
+                fresh.append(cluster)
+        return fresh
+
+
+def _near_any(sweep: SweepHits, past: SweepHits) -> NDArray[np.bool_]:
+    """For each hit in a sweep, whether an earlier sweep has a hit close to it."""
+    if past.lat.size == 0:
+        return np.zeros(sweep.lat.size, dtype=bool)
+    north = (sweep.lat[:, None] - past.lat[None, :]) * 110_850.0
+    east = (
+        (sweep.lon[:, None] - past.lon[None, :])
+        * 111_320.0
+        * np.cos(np.radians(sweep.lat))[:, None]
+    )
+    return (np.hypot(north, east) <= config.CLUSTER_RADIUS_M).any(axis=1)
+
+
+def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: int) -> Cluster:
+    """Describe the cluster around one seed hit from its supporting hits."""
+    lats, lons, dbz, speed = [], [], [], []
+    for past in recent:
+        if past.lat.size == 0:
+            continue
+        near = (
+            geometry.local_distance_m(sweep.lat[seed], sweep.lon[seed], past.lat, past.lon)
+            <= config.CLUSTER_RADIUS_M
+        )
+        lats.append(past.lat[near])
+        lons.append(past.lon[near])
+        dbz.append(past.dbz[near])
+        speed.append(np.abs(past.velocity[near]))
+    return Cluster(
+        time=sweep.time,
+        lat=float(np.concatenate(lats).mean()),
+        lon=float(np.concatenate(lons).mean()),
+        sweeps_hit=support,
+        sweeps_seen=len(recent),
+        peak_dbz=float(np.concatenate(dbz).max()),
+        mean_speed=float(np.concatenate(speed).mean()),
+    )

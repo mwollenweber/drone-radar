@@ -1,0 +1,767 @@
+"""Trained detector: gate features, logistic model, and its evaluation.
+
+The fixed-rule monitor failed its backtest, so this module learns a score
+from every logged flight instead. Each gate is compared with its own recent
+past (ground clutter is static; a drone is a transient), a logistic model is
+fitted on flights from the training days, and everything reported as a result
+comes from the held-out test days. Periods with precipitation over the city
+are left out throughout.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+from collections.abc import Iterator
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pandas as pd
+import requests
+from scipy import optimize, stats
+
+from droneradar import config, geometry
+from droneradar.detect import hit_cells, paired_permutation
+from droneradar.flights import load_frame, load_paths, logged_epochs
+from droneradar.grids import (
+    FEATURE_NAMES,
+    FeatureStream,
+    Sector,
+    SweepGrid,
+    build_sector,
+    load_scan,
+    scan_to_cache,
+    sweep_hits,
+)
+from droneradar.radar import volume_root
+from droneradar.timeutil import LOCAL_TZ, iso_utc, nexrad_key_time
+from droneradar.tracking import CityMask, Tracker, load_boundary
+
+os.environ.setdefault("PYART_QUIET", "1")
+
+log = logging.getLogger(__name__)
+
+MODEL_FILE = "monitor_model.json"
+_MAX_WORKERS = 8
+_GAP_S = 900.0
+
+
+def _sigmoid(value: np.ndarray) -> np.ndarray:
+    """Logistic function, clipped so that it cannot overflow."""
+    return 1.0 / (1.0 + np.exp(-np.clip(value, -50.0, 50.0)))
+
+
+@dataclass(frozen=True)
+class Logistic:
+    """A fitted logistic model over standardised gate features.
+
+    Attributes:
+        mean: Feature means used for standardisation.
+        scale: Feature standard deviations used for standardisation.
+        weights: Coefficients on the standardised features.
+        bias: Intercept.
+    """
+
+    mean: np.ndarray
+    scale: np.ndarray
+    weights: np.ndarray
+    bias: float
+
+    def score(self, features: np.ndarray) -> np.ndarray:
+        """Score gates.
+
+        Args:
+            features: Array whose last axis is the feature vector.
+
+        Returns:
+            A value between 0 and 1 for each gate; 0.5 means the model sees
+            nothing to tell a flight from the control.
+        """
+        return _sigmoid(((features - self.mean) / self.scale) @ self.weights + self.bias)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialise the model.
+
+        Returns:
+            Plain lists and floats, keyed by attribute name.
+        """
+        return {
+            "features": list(FEATURE_NAMES),
+            "mean": self.mean.tolist(),
+            "scale": self.scale.tolist(),
+            "weights": self.weights.tolist(),
+            "bias": self.bias,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Logistic:
+        """Rebuild a model from :meth:`to_dict` output.
+
+        Args:
+            data: Serialised model.
+
+        Returns:
+            The model.
+        """
+        return cls(
+            np.asarray(data["mean"]),
+            np.asarray(data["scale"]),
+            np.asarray(data["weights"]),
+            float(data["bias"]),
+        )
+
+
+def fit_logistic(features: np.ndarray, labels: np.ndarray) -> Logistic:
+    """Fit a class-balanced, L2-regularised logistic regression.
+
+    Args:
+        features: ``(n, len(FEATURE_NAMES))`` training rows.
+        labels: 1 for gates under a path while the drone was airborne, 0 for
+            the same gates in the control period.
+
+    Returns:
+        The fitted model.
+    """
+    mean = features.mean(axis=0)
+    scale = np.where(features.std(axis=0) > 1e-9, features.std(axis=0), 1.0)
+    rows = (features - mean) / scale
+    sign = np.where(labels > 0, 1.0, -1.0)
+    weight = np.where(labels > 0, 0.5 / max(labels.sum(), 1), 0.5 / max((1 - labels).sum(), 1))
+
+    def loss(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        margin = sign * (rows @ theta[:-1] + theta[-1])
+        value = float(np.sum(weight * np.logaddexp(0.0, -margin)))
+        slope = -weight * sign * _sigmoid(-margin)
+        penalty = config.MODEL_L2 / (2.0 * len(rows))
+        gradient = np.append(rows.T @ slope + 2 * penalty * theta[:-1], slope.sum())
+        return value + penalty * float(theta[:-1] @ theta[:-1]), gradient
+
+    fitted = optimize.minimize(loss, np.zeros(rows.shape[1] + 1), jac=True, method="L-BFGS-B")
+    return Logistic(mean, scale, fitted.x[:-1], float(fitted.x[-1]))
+
+
+def auc(positive: np.ndarray, negative: np.ndarray) -> float:
+    """Area under the ROC curve.
+
+    Args:
+        positive: Scores of the positive class.
+        negative: Scores of the negative class.
+
+    Returns:
+        Probability a random positive outscores a random negative (ties count
+        half); NaN if either class is empty.
+    """
+    if len(positive) == 0 or len(negative) == 0:
+        return float("nan")
+    ranks = stats.rankdata(np.concatenate([positive, negative]))
+    total = ranks[: len(positive)].sum() - len(positive) * (len(positive) + 1) / 2.0
+    return float(total / (len(positive) * len(negative)))
+
+
+def likelihood_ratio(
+    hits_during: float, sweeps_during: float, hits_control: float, sweeps_control: float
+) -> float:
+    """Ratio of the hit rate with a drone logged to the rate without.
+
+    Each rate is shrunk toward the pooled rate by one pseudo-sweep, so a zero
+    count gives a finite answer and no hits on either side gives exactly 1.
+
+    Args:
+        hits_during: Sweeps with a detection while a drone was airborne.
+        sweeps_during: Sweeps examined while a drone was airborne.
+        hits_control: Sweeps with a detection in the control period.
+        sweeps_control: Sweeps examined in the control period.
+
+    Returns:
+        The likelihood ratio; 1.0 when there is nothing to compare.
+    """
+    total = sweeps_during + sweeps_control
+    pooled = (hits_during + hits_control) / total if total else 0.0
+    if pooled == 0.0:
+        return 1.0
+    during = (hits_during + pooled) / (sweeps_during + 1.0)
+    control = (hits_control + pooled) / (sweeps_control + 1.0)
+    return float(during / control)
+
+
+def rate_summary(table: pd.DataFrame, prefix: str) -> dict[str, Any]:
+    """Compare a detection's rate during flights with its control rate.
+
+    Args:
+        table: One row per flight with ``{prefix}_during``, ``sweeps_during``,
+            ``{prefix}_control`` and ``sweeps_control``.
+        prefix: Which detection's counts to use.
+
+    Returns:
+        Pooled rates, the likelihood ratio with a bootstrap 95% interval over
+        flights, and a paired permutation test on per-flight rates.
+    """
+    usable = table[(table["sweeps_during"] > 0) & (table["sweeps_control"] > 0)]
+    columns = [f"{prefix}_during", "sweeps_during", f"{prefix}_control", "sweeps_control"]
+    counts = usable[columns].to_numpy(dtype=float)
+    totals = counts.sum(axis=0) if len(counts) else np.zeros(4)
+    rng = np.random.default_rng(config.PERMUTATION_SEED)
+    ratios = [
+        likelihood_ratio(*counts[rng.integers(0, len(counts), len(counts))].sum(axis=0))
+        for _ in range(config.BACKTEST_BOOTSTRAP if len(counts) else 0)
+    ]
+    return {
+        "flights": len(usable),
+        "sweeps_during": int(totals[1]),
+        "hits_during": int(totals[0]),
+        "rate_during": float(totals[0] / max(totals[1], 1)),
+        "sweeps_control": int(totals[3]),
+        "hits_control": int(totals[2]),
+        "rate_control": float(totals[2] / max(totals[3], 1)),
+        "likelihood_ratio": likelihood_ratio(*totals),
+        "likelihood_ratio_ci95": [float(v) for v in np.percentile(ratios, [2.5, 97.5])]
+        if ratios
+        else [0.0, 0.0],
+        "permutation": paired_permutation(counts[:, 0] / counts[:, 1], counts[:, 2] / counts[:, 3])
+        if len(counts)
+        else {},
+    }
+
+
+def split_train_dates(dates: list[Any]) -> set[Any]:
+    """Choose the training days at random with a fixed seed.
+
+    Args:
+        dates: Local calendar dates on which flights took off.
+
+    Returns:
+        The dates assigned to training; the rest are for testing.
+    """
+    unique = sorted(set(dates))
+    order = np.random.default_rng(config.SPLIT_SEED).permutation(len(unique))
+    count = round(config.TRAIN_FRACTION * len(unique))
+    return {unique[i] for i in order[:count]}
+
+
+def is_wet(times: np.ndarray, wet_starts: np.ndarray) -> np.ndarray:
+    """Flag times that fall close to a volume with precipitation over the city.
+
+    Args:
+        times: Times to test, Unix seconds.
+        wet_starts: Sorted start times of wet volumes from either radar.
+
+    Returns:
+        True where a wet volume started within :data:`config.PRECIP_HOLD_MIN`.
+    """
+    times = np.atleast_1d(np.asarray(times, dtype=float))
+    if wet_starts.size == 0:
+        return np.zeros(times.shape, dtype=bool)
+    after = np.clip(np.searchsorted(wet_starts, times), 0, wet_starts.size - 1)
+    before = np.clip(after - 1, 0, wet_starts.size - 1)
+    gap = np.minimum(np.abs(wet_starts[after] - times), np.abs(wet_starts[before] - times))
+    return gap <= config.PRECIP_HOLD_MIN * 60.0
+
+
+@dataclass
+class Dataset:
+    """Everything the training and evaluation passes need about the flights.
+
+    Attributes:
+        flights: One row per flight with ``flight_id``, ``takeoff``, ``landing``
+            (Unix seconds), ``date`` (local) and ``train``.
+        paths: Flight id mapped to densified path latitudes and longitudes.
+        others: Every logged interval as arrays of flight id, start and end
+            (Unix seconds).
+        boundary: City boundary rings.
+        wet_starts: Sorted start times of wet volumes.
+    """
+
+    flights: pd.DataFrame
+    paths: dict[str, tuple[np.ndarray, np.ndarray]]
+    others: tuple[np.ndarray, np.ndarray, np.ndarray]
+    boundary: list[np.ndarray]
+    wet_starts: np.ndarray
+
+    def period(self, flight: Any, moment: float) -> str:
+        """Classify a sweep time relative to one flight.
+
+        Args:
+            flight: Row of :attr:`flights`.
+            moment: Sweep time, Unix seconds.
+
+        Returns:
+            ``"during"``, ``"control"`` or ``""``. Control means within the
+            hour either side, at least one cluster window after landing, and
+            clear of every other logged flight by the same margin.
+        """
+        window = config.CLUSTER_WINDOW_MIN * 60.0
+        margin = config.CONTROL_MINUTES * 60.0
+        if flight.takeoff <= moment <= flight.landing:
+            return "during"
+        before = flight.takeoff - margin <= moment < flight.takeoff
+        after = flight.landing + window < moment <= flight.landing + margin
+        if not (before or after):
+            return ""
+        ids, start, end = self.others
+        busy = (start <= moment) & (moment <= end + window) & (ids != flight.flight_id)
+        return "" if busy.any() else "control"
+
+
+def iter_sweeps(
+    scan_dir: Path, site_id: str, volumes: list[str], wet_starts: np.ndarray
+) -> Iterator[tuple[SweepGrid, np.ndarray, np.ndarray]]:
+    """Walk one radar's cached sweeps in time order with their gate features.
+
+    Wet sweeps are skipped and do not enter any baseline.
+
+    Args:
+        scan_dir: Directory of cached scans.
+        site_id: Radar identifier.
+        volumes: Volume file names.
+        wet_starts: Sorted start times of wet volumes.
+
+    Yields:
+        The sweep, its features and its usable-gate mask, for every dry sweep
+        that has a baseline.
+    """
+    stream = FeatureStream()
+    for name in sorted(volumes, key=nexrad_key_time):
+        path = scan_dir / site_id / f"{name}.npz"
+        if not path.exists():
+            continue
+        for grid in load_scan(path):
+            if is_wet(np.array([grid.time]), wet_starts)[0]:
+                continue
+            result = stream.push(grid)
+            if result is not None:
+                yield grid, result[0], result[1]
+
+
+def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) -> np.ndarray:
+    """Rasterise a flight path onto a sector grid, buffered by one cell.
+
+    Args:
+        sector: The grid.
+        site: Radar site.
+        tilt: Nominal elevation angle, degrees.
+        path: Densified path latitudes and longitudes.
+
+    Returns:
+        Boolean grid, all False if the path misses the sector.
+    """
+    azimuth, ground = geometry.azimuth_range(site.latitude, site.longitude, path[0], path[1])
+    spacing = config.RAY_SPACING_DEG[site.site_id]
+    rays = np.rint(geometry.relative_azimuth(azimuth, sector.azimuth[0]) / spacing).astype(int)
+    gates = (
+        geometry.gate_index(
+            geometry.slant_range_m(ground, tilt, site.antenna_msl_m),
+            config.FIRST_GATE_M[site.site_id],
+            site.gate_m,
+        )
+        - sector.gate_lo
+    )
+    return geometry.rasterize(
+        rays, gates, np.ones(rays.size), sector.lat.shape, config.BUFFER_GATES
+    ).buffered
+
+
+def collect_bags(
+    site_id: str, scan_dir: Path, volumes: list[str], data: Dataset
+) -> tuple[pd.DataFrame, np.ndarray]:
+    """Gather the gates under every flight path, sweep by sweep.
+
+    Args:
+        site_id: Radar identifier.
+        scan_dir: Directory of cached scans.
+        volumes: Volume file names for this radar.
+        data: Flights, paths and exclusions.
+
+    Returns:
+        A table with one row per (flight, sweep) "bag" giving its period, the
+        slice of feature rows that belong to it and whether the original
+        strict rule fired in it; and the stacked feature rows.
+    """
+    site = config.RADARS[site_id]
+    mask = CityMask(data.boundary)
+    sectors: dict[float, Sector] = {}
+    masks: dict[tuple[str, float], np.ndarray] = {}
+    takeoff = data.flights["takeoff"].to_numpy()
+    landing = data.flights["landing"].to_numpy()
+    margin = config.CONTROL_MINUTES * 60.0
+    bags: list[dict[str, Any]] = []
+    rows: list[np.ndarray] = []
+    offset = 0
+    for grid, features, usable in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
+        if grid.tilt not in sectors:
+            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
+        sector = sectors[grid.tilt]
+        if sector.lat.shape != grid.refl.shape:
+            continue
+        strict = None
+        for index in np.flatnonzero(
+            (takeoff - margin <= grid.time) & (grid.time <= landing + margin)
+        ):
+            flight = data.flights.iloc[index]
+            period = data.period(flight, grid.time)
+            if not period:
+                continue
+            key = (flight.flight_id, grid.tilt)
+            if key not in masks:
+                masks[key] = path_mask(sector, site, grid.tilt, data.paths[flight.flight_id])
+            if not masks[key].any():
+                continue
+            if strict is None:
+                strict = hit_cells(
+                    grid.refl,
+                    grid.velocity,
+                    np.ones(grid.refl.shape, bool),
+                    np.ones(grid.refl.shape),
+                )["strict"]
+            picked = features[masks[key] & usable]
+            rows.append(picked)
+            bags.append(
+                {
+                    "flight_id": flight.flight_id,
+                    "train": bool(flight.train),
+                    "period": period,
+                    "time": grid.time,
+                    "row_start": offset,
+                    "row_end": offset + len(picked),
+                    "strict_hit": bool(strict[masks[key]].any()),
+                }
+            )
+            offset += len(picked)
+    stacked = np.concatenate(rows) if rows else np.empty((0, len(FEATURE_NAMES)))
+    return pd.DataFrame(bags), stacked
+
+
+def per_flight(bags: pd.DataFrame, flag: str) -> pd.DataFrame:
+    """Count sweeps and flagged sweeps per flight and period.
+
+    Args:
+        bags: Bag table with a boolean column named by ``flag``.
+        flag: Column to count.
+
+    Returns:
+        One row per flight with ``sweeps_during``, ``sweeps_control``,
+        ``{flag}_during`` and ``{flag}_control``.
+    """
+    grouped = bags.groupby(["flight_id", "period"])[flag].agg(["size", "sum"]).unstack("period")
+    out = pd.DataFrame(index=grouped.index)
+    for period in ("during", "control"):
+        size = grouped["size"].get(period)
+        total = grouped["sum"].get(period)
+        out[f"sweeps_{period}"] = 0.0 if size is None else size.fillna(0.0)
+        out[f"{flag}_{period}"] = 0.0 if total is None else total.fillna(0.0)
+    return out.reset_index()
+
+
+def evaluate_path(
+    bags: pd.DataFrame, rows: np.ndarray
+) -> tuple[Logistic, dict[str, Any], pd.DataFrame]:
+    """Fit the gate model on training flights and test it on held-out flights.
+
+    A bag's score is the highest gate score in it (0 if no gate is usable).
+    The detection threshold is the score that 5% of training control bags
+    reach, so the test false-alarm rate is fixed in advance at about 5%.
+
+    Args:
+        bags: Output of :func:`collect_bags`.
+        rows: Feature rows the bags index into.
+
+    Returns:
+        The fitted model, a record of its performance on the test days
+        alongside the original strict rule on all days, and the bag table
+        with ``score`` and ``model_hit`` added.
+    """
+    labels = np.zeros(len(rows))
+    train_rows = np.zeros(len(rows), dtype=bool)
+    for bag in bags.itertuples():
+        labels[bag.row_start : bag.row_end] = bag.period == "during"
+        train_rows[bag.row_start : bag.row_end] = bag.train
+    model = fit_logistic(rows[train_rows], labels[train_rows])
+    scores = model.score(rows) if len(rows) else np.empty(0)
+    bags = bags.assign(
+        score=[
+            float(scores[b.row_start : b.row_end].max()) if b.row_end > b.row_start else 0.0
+            for b in bags.itertuples()
+        ]
+    )
+    train, test = bags[bags["train"]], bags[~bags["train"]]
+    threshold = float(
+        np.quantile(train.loc[train["period"] == "control", "score"], 1 - config.PATH_FALSE_ALARM)
+    )
+    bags = bags.assign(model_hit=bags["score"] > threshold)
+    test = bags[~bags["train"]]
+    means = test.groupby(["flight_id", "period"])["score"].mean().unstack("period").dropna()
+    record = {
+        "train_flights": int(train["flight_id"].nunique()),
+        "test_flights": int(test["flight_id"].nunique()),
+        "train_rows": int(train_rows.sum()),
+        "coefficients": dict(zip(FEATURE_NAMES, model.weights.round(4).tolist(), strict=True)),
+        "path_threshold": threshold,
+        "test_auc": auc(
+            test.loc[test["period"] == "during", "score"].to_numpy(),
+            test.loc[test["period"] == "control", "score"].to_numpy(),
+        ),
+        "train_auc": auc(
+            train.loc[train["period"] == "during", "score"].to_numpy(),
+            train.loc[train["period"] == "control", "score"].to_numpy(),
+        ),
+        "test_mean_score": paired_permutation(
+            means["during"].to_numpy(), means["control"].to_numpy()
+        )
+        if len(means)
+        else {},
+        "test_model_hit": rate_summary(per_flight(test, "model_hit"), "model_hit"),
+        "all_flights_strict_rule": rate_summary(per_flight(bags, "strict_hit"), "strict_hit"),
+    }
+    return model, record, bags
+
+
+def replay_city(
+    site_id: str, scan_dir: Path, volumes: list[str], data: Dataset, model: Logistic
+) -> dict[float, list[tuple[float, bool, list[Any], int]]]:
+    """Run the cluster tracker over the whole city at each candidate threshold.
+
+    Args:
+        site_id: Radar identifier.
+        scan_dir: Directory of cached scans.
+        volumes: Volume file names for this radar.
+        data: Flights, paths and exclusions.
+        model: Fitted gate model.
+
+    Returns:
+        For each score threshold, one entry per sweep: its time, whether the
+        tracker was armed, the active clusters and the number of new alerts.
+    """
+    site = config.RADARS[site_id]
+    mask = CityMask(data.boundary)
+    sectors: dict[float, Sector] = {}
+    trackers = {threshold: Tracker() for threshold in config.SCORE_THRESHOLDS}
+    timeline: dict[float, list[tuple[float, bool, list[Any], int]]] = {t: [] for t in trackers}
+    previous = 0.0
+    for grid, features, usable in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
+        if grid.tilt not in sectors:
+            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
+        sector = sectors[grid.tilt]
+        if sector.lat.shape != grid.refl.shape:
+            continue
+        if grid.time - previous > _GAP_S:
+            trackers = {threshold: Tracker() for threshold in config.SCORE_THRESHOLDS}
+        previous = grid.time
+        scores = np.where(usable & sector.in_city, model.score(features), 0.0)
+        for threshold, tracker in trackers.items():
+            hit = scores > threshold
+            clusters = tracker.add(sweep_hits(grid, sector, hit))
+            armed = tracker.armed(grid.time)
+            alerts = len(tracker.new_alerts(clusters)) if armed else 0
+            timeline[threshold].append((grid.time, armed, clusters, alerts))
+    return timeline
+
+
+def alert_rate(timeline: list[tuple[float, bool, list[Any], int]], dates: set[Any]) -> float:
+    """City-wide alerts per armed hour on a set of local dates.
+
+    Args:
+        timeline: One threshold's output from :func:`replay_city`.
+        dates: Local calendar dates to include.
+
+    Returns:
+        Alerts per hour; NaN if the tracker was never armed on those dates.
+    """
+    kept = [
+        (moment, alerts)
+        for moment, armed, _, alerts in timeline
+        if armed and datetime.fromtimestamp(moment, LOCAL_TZ).date() in dates
+    ]
+    if len(kept) < 2:
+        return float("nan")
+    times = np.array([moment for moment, _ in kept])
+    gaps = np.diff(times)
+    hours = gaps[gaps <= _GAP_S].sum() / 3600.0
+    return float(sum(alerts for _, alerts in kept) / hours) if hours else float("nan")
+
+
+def evaluate_city(
+    timeline: list[tuple[float, bool, list[Any], int]], data: Dataset, train: bool
+) -> dict[str, Any]:
+    """Score one threshold's clusters against the logged flight paths.
+
+    Args:
+        timeline: One threshold's output from :func:`replay_city`.
+        data: Flights, paths and exclusions.
+        train: Evaluate training-day flights (True) or test-day flights.
+
+    Returns:
+        Output of :func:`rate_summary`, where a "hit" is an armed sweep with a
+        cluster within :data:`config.BACKTEST_MATCH_M` of the flight's path.
+    """
+    times = np.array([moment for moment, _, _, _ in timeline])
+    margin = config.CONTROL_MINUTES * 60.0
+    rows = []
+    for flight in data.flights[data.flights["train"] == train].itertuples():
+        lat, lon = data.paths[flight.flight_id]
+        counts = dict.fromkeys(
+            ("sweeps_during", "active_during", "sweeps_control", "active_control"), 0.0
+        )
+        lo, hi = np.searchsorted(times, [flight.takeoff - margin, flight.landing + margin])
+        for moment, armed, clusters, _ in timeline[lo:hi]:
+            period = data.period(flight, moment) if armed else ""
+            if not period:
+                continue
+            counts[f"sweeps_{period}"] += 1
+            counts[f"active_{period}"] += float(
+                any(
+                    geometry.local_distance_m(c.lat, c.lon, lat, lon).min()
+                    <= config.BACKTEST_MATCH_M
+                    for c in clusters
+                )
+            )
+        rows.append(counts)
+    return rate_summary(pd.DataFrame(rows), "active")
+
+
+def load_dataset(data_dir: Path) -> tuple[Dataset, pd.DataFrame]:
+    """Load the flights, paths and plan, and assign the train/test split.
+
+    Args:
+        data_dir: Cache directory produced by the ``flights`` and ``radar`` steps.
+
+    Returns:
+        The dataset (with no wet times yet) and the radar plan.
+    """
+    flights_dir = data_dir / "flights"
+    sample = load_frame(flights_dir / "sample.csv")
+    raw_paths = load_paths(data_dir)
+    sample = sample[sample["flight_id"].map(lambda fid: bool(raw_paths.get(fid)))]
+    paths = {}
+    for flight_id in sample["flight_id"]:
+        dense = [
+            geometry.densify(p[:, 0], p[:, 1], config.PATH_DENSIFY_M) for p in raw_paths[flight_id]
+        ]
+        paths[flight_id] = (
+            np.concatenate([lat for _, lat in dense]),
+            np.concatenate([lon for lon, _ in dense]),
+        )
+    dates = [stamp.astimezone(LOCAL_TZ).date() for stamp in sample["takeoff_utc"]]
+    train_dates = split_train_dates(dates)
+    flights = pd.DataFrame(
+        {
+            "flight_id": sample["flight_id"].to_numpy(),
+            "takeoff": sample["takeoff_utc"].map(pd.Timestamp.timestamp).to_numpy(),
+            "landing": sample["landing_utc"].map(pd.Timestamp.timestamp).to_numpy(),
+            "date": dates,
+            "train": [date in train_dates for date in dates],
+        }
+    )
+    with requests.Session() as session:
+        boundary = load_boundary(data_dir, session)
+    plan = pd.read_csv(data_dir / "radar" / "plan.csv")
+    plan = plan.assign(volume=plan["key"].str.rsplit("/", n=1).str[-1]).drop_duplicates("key")
+    epochs = logged_epochs(flights_dir)
+    others = (
+        epochs["flight_id"].to_numpy(dtype=str),
+        epochs["start"].to_numpy(dtype=float),
+        epochs["end"].to_numpy(dtype=float),
+    )
+    return Dataset(flights, paths, others, boundary, np.empty(0)), plan
+
+
+def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> pd.DataFrame:
+    """Scan every downloaded volume in the plan into the sector-grid cache.
+
+    Args:
+        data_dir: Cache directory; scans go under ``scan/SITE/``.
+        plan: One row per unique volume.
+        boundary: City boundary rings.
+
+    Returns:
+        One record per scanned volume with its precipitation fraction.
+    """
+    root = volume_root(data_dir)
+    present = plan[[(root / local).exists() for local in plan["local_path"]]]
+    log.info("Scanning %d of %d planned volumes", len(present), len(plan))
+    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
+        records = list(
+            pool.map(
+                scan_to_cache,
+                [str(root / local) for local in present["local_path"]],
+                present["site"],
+                [boundary] * len(present),
+                [
+                    str(data_dir / "scan" / site / f"{name}.npz")
+                    for site, name in zip(present["site"], present["volume"], strict=True)
+                ],
+                chunksize=8,
+            )
+        )
+    return pd.DataFrame(records)
+
+
+def run(data_dir: Path, results_dir: Path) -> None:
+    """Train, test and calibrate the detector, and write the monitor's model file.
+
+    Args:
+        data_dir: Cache directory with flights, paths and the radar plan.
+        results_dir: Receives ``monitor_model.json`` and ``model_flights.csv``
+            (per-flight sweep and hit counts).
+    """
+    data, plan = load_dataset(data_dir)
+    scanned = scan_all(data_dir, plan, data.boundary)
+    failed = scanned[scanned["error"] != ""]
+    if len(failed):
+        log.warning("%d volumes could not be scanned", len(failed))
+    wet = scanned[scanned["precip"] > config.PRECIP_AREA_FRACTION]
+    data.wet_starts = np.sort(
+        np.array([nexrad_key_time(name).timestamp() for name in wet["volume"]])
+    )
+    train_dates = set(data.flights.loc[data.flights["train"], "date"])
+    test_dates = set(data.flights.loc[~data.flights["train"], "date"])
+    output: dict[str, Any] = {
+        "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),
+        "flights": len(data.flights),
+        "train_days": len(train_dates),
+        "test_days": len(test_dates),
+        "volumes_scanned": len(scanned) - len(failed),
+        "volumes_wet": len(wet),
+        "radars": {},
+    }
+    tables = []
+    for site_id in config.RADARS:
+        volumes = scanned.loc[(scanned["site"] == site_id) & (scanned["error"] == ""), "volume"]
+        bags, rows = collect_bags(site_id, data_dir / "scan", list(volumes), data)
+        if bags.empty or not bags["train"].any() or bags["train"].all():
+            log.warning("%s: not enough data to train and test", site_id)
+            continue
+        model, record, bags = evaluate_path(bags, rows)
+        summary = per_flight(bags, "model_hit").merge(
+            per_flight(bags, "strict_hit").drop(columns=["sweeps_during", "sweeps_control"]),
+            on="flight_id",
+        )
+        split = bags.groupby("flight_id")["train"].first().rename("train")
+        tables.append(summary.merge(split, on="flight_id").assign(site=site_id))
+        timeline = replay_city(site_id, data_dir / "scan", list(volumes), data, model)
+        rates = {t: alert_rate(timeline[t], train_dates) for t in config.SCORE_THRESHOLDS}
+        within = [t for t in config.SCORE_THRESHOLDS if rates[t] <= config.TARGET_ALERTS_PER_HOUR]
+        threshold = min(within) if within else max(config.SCORE_THRESHOLDS)
+        city = evaluate_city(timeline[threshold], data, train=False)
+        record.update(
+            {
+                "model": model.to_dict(),
+                "threshold": threshold,
+                "train_alerts_per_hour_by_threshold": {str(t): rates[t] for t in rates},
+                "test_alerts_per_hour": alert_rate(timeline[threshold], test_dates),
+                "test_city": city,
+                "likelihood_ratio": city["likelihood_ratio"],
+                "likelihood_ratio_ci95": city["likelihood_ratio_ci95"],
+            }
+        )
+        output["radars"][site_id] = record
+        log.info("%s: %s", site_id, json.dumps({k: v for k, v in record.items() if k != "model"}))
+    results_dir.mkdir(parents=True, exist_ok=True)
+    (results_dir / MODEL_FILE).write_text(json.dumps(output, indent=2), encoding="utf-8")
+    if tables:
+        pd.concat(tables).to_csv(
+            results_dir / "model_flights.csv", index=False, float_format="%.0f"
+        )

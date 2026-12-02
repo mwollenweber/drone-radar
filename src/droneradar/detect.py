@@ -439,7 +439,9 @@ def flight_row(flight: Any, parts: list[np.ndarray], state: Any) -> dict[str, An
         "deployment_purpose": flight.deployment_purpose,
         "takeoff_utc": iso_utc(flight.takeoff_utc),
         "landing_utc": iso_utc(flight.landing_utc),
-        "socrata_takeoff_utc": iso_utc(flight.socrata_takeoff_utc),
+        "socrata_takeoff_utc": ""
+        if pd.isna(flight.socrata_takeoff_utc)
+        else iso_utc(flight.socrata_takeoff_utc),
         "duration_s": round(flight.duration_s, 1),
         "takeoff_latitude": flight.latitude,
         "takeoff_longitude": flight.longitude,

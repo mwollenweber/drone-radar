@@ -45,6 +45,21 @@ class Window:
     shift_days: int
 
 
+def volume_root(data_dir: Path) -> Path:
+    """Directory that radar volume paths in a plan are relative to.
+
+    Normally the data directory itself. Setting :data:`config.VOLUME_DIR`
+    lets several data directories share one volume cache.
+
+    Args:
+        data_dir: Cache directory of the current run.
+
+    Returns:
+        The shared volume directory if one is configured, else ``data_dir``.
+    """
+    return config.VOLUME_DIR if config.VOLUME_DIR is not None else data_dir
+
+
 def s3_client() -> Any:
     """Create an S3 client that makes unsigned (anonymous) requests.
 
@@ -149,12 +164,15 @@ def control_windows(
     return windows
 
 
-def plan_windows(sample: pd.DataFrame, intervals: pd.DataFrame) -> list[Window]:
+def plan_windows(
+    sample: pd.DataFrame, intervals: pd.DataFrame, control_days: bool = True
+) -> list[Window]:
     """Build the flight window and control-day windows for every sampled flight.
 
     Args:
         sample: Sampled flights with ``takeoff_utc`` and ``landing_utc``.
         intervals: Every logged interval.
+        control_days: Also plan the no-flight-day control windows.
 
     Returns:
         All windows, flight windows included.
@@ -169,7 +187,8 @@ def plan_windows(sample: pd.DataFrame, intervals: pd.DataFrame) -> list[Window]:
         takeoff = row.takeoff_utc.to_pydatetime()
         landing = row.landing_utc.to_pydatetime()
         windows.append(Window(row.flight_id, FLIGHT_WINDOW, takeoff - margin, landing + margin, 0))
-        windows.extend(control_windows(row.flight_id, takeoff, landing, intervals, horizon))
+        if control_days:
+            windows.extend(control_windows(row.flight_id, takeoff, landing, intervals, horizon))
     return windows
 
 
@@ -223,13 +242,14 @@ def download(client: Any, key: str, size: int, dest: Path) -> bool:
     return True
 
 
-def run(data_dir: Path) -> None:
+def run(data_dir: Path, control_days: bool = True) -> None:
     """Plan and download every volume the analysis needs.
 
     Args:
         data_dir: Cache directory. Volumes go under ``radar/SITE/YYYYMMDD/``
             and the plan, one row per (flight, window, site, volume), is
             written to ``radar/plan.csv``.
+        control_days: Also fetch the no-flight-day control windows.
     """
     flights_dir = data_dir / "flights"
     radar_dir = data_dir / "radar"
@@ -237,7 +257,7 @@ def run(data_dir: Path) -> None:
     intervals = logged_intervals(
         load_frame(flights_dir / "socrata.csv"), load_frame(flights_dir / "arcgis_index.csv")
     )
-    windows = plan_windows(sample, intervals)
+    windows = plan_windows(sample, intervals, control_days)
     client = s3_client()
     rows: list[dict[str, Any]] = []
     for window in windows:
@@ -263,7 +283,7 @@ def run(data_dir: Path) -> None:
     plan = pd.DataFrame(rows)
     radar_dir.mkdir(parents=True, exist_ok=True)
     plan.to_csv(radar_dir / "plan.csv", index=False)
-    unique = plan.drop_duplicates("key")
+    unique = plan.drop_duplicates("key").sort_values("site", ascending=False)  # TMSY first
     log.info(
         "Plan: %d windows, %d unique volumes, %.2f GB",
         len(windows),
@@ -273,7 +293,9 @@ def run(data_dir: Path) -> None:
     with ThreadPoolExecutor(max_workers=_DOWNLOAD_THREADS) as pool:
         fetched = list(
             pool.map(
-                lambda row: download(client, row.key, int(row.size), data_dir / row.local_path),
+                lambda row: download(
+                    client, row.key, int(row.size), volume_root(data_dir) / row.local_path
+                ),
                 unique.itertuples(),
             )
         )

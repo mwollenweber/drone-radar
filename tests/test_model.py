@@ -1,0 +1,256 @@
+"""Tests for the trained detector."""
+
+# Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
+# pylint: disable=missing-function-docstring
+
+from datetime import date, timedelta
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from droneradar import config, grids, model, tracking
+
+SQUARE = np.array([[-90.10, 29.90], [-90.00, 29.90], [-90.00, 30.00], [-90.10, 30.00]])
+
+
+def _grid(minute, refl=None, velocity=None, tilt=0.3, shape=(4, 5)):
+    empty = np.full(shape, np.nan, dtype=np.float32)
+    return grids.SweepGrid(
+        time=minute * 60.0,
+        tilt=tilt,
+        refl=empty.copy() if refl is None else refl.astype(np.float32),
+        velocity=empty.copy() if velocity is None else velocity.astype(np.float32),
+        width=np.zeros(shape, dtype=np.float32),
+    )
+
+
+def test_build_sector_covers_the_boundary():
+    mask = tracking.CityMask([SQUARE])
+    sector = grids.build_sector(config.TMSY, mask, 0.3)
+    assert sector.lat.shape == sector.lon.shape == sector.in_city.shape
+    assert sector.in_city.any()
+    assert not sector.in_city.all()
+    assert sector.lat[sector.in_city].min() >= 29.90
+    assert sector.lon[sector.in_city].max() <= -90.00
+    spacing = np.diff(sector.azimuth)
+    assert spacing == pytest.approx(np.full(spacing.size, 1.0))
+    again = grids.build_sector(config.TMSY, mask, 0.3)
+    assert np.array_equal(sector.azimuth, again.azimuth)
+    assert sector.gate_lo == again.gate_lo
+
+
+def test_khdc_sector_bins_sit_on_the_quarter_degree():
+    sector = grids.build_sector(config.KHDC, tracking.CityMask([SQUARE]), 0.3)
+    assert (sector.azimuth % 0.5) == pytest.approx(np.full(sector.azimuth.size, 0.25))
+
+
+def test_path_mask_marks_gates_under_the_path():
+    mask = tracking.CityMask([SQUARE])
+    sector = grids.build_sector(config.TMSY, mask, 0.3)
+    path = (np.array([29.95, 29.95]), np.array([-90.06, -90.05]))
+    marked = model.path_mask(sector, config.TMSY, 0.3, path)
+    assert marked.any()
+    lat, lon = sector.lat[marked], sector.lon[marked]
+    assert abs(lat.mean() - 29.95) < 0.01
+    assert abs(lon.mean() - (-90.055)) < 0.01
+    far = (np.array([31.0, 31.0]), np.array([-91.0, -91.01]))
+    assert not model.path_mask(sector, config.TMSY, 0.3, far).any()
+
+
+def test_gate_features_measure_change_from_baseline():
+    refl = np.full((4, 5), np.nan)
+    velocity = np.full((4, 5), np.nan)
+    refl[1, 2], velocity[1, 2] = 12.0, 5.0
+    refl[2, 2], velocity[2, 2] = 12.0, 0.2
+    base_refl = np.full((4, 5), np.nan)
+    base_refl[2, 2] = 11.0
+    base_valid = np.zeros((4, 5))
+    base_valid[2, 2] = 1.0
+    features, usable = grids.gate_features(_grid(0, refl, velocity), base_refl, base_valid)
+    assert features.shape == (4, 5, len(grids.FEATURE_NAMES))
+    assert usable.sum() == 1
+    assert usable[1, 2]
+    named = dict(zip(grids.FEATURE_NAMES, features[1, 2], strict=True))
+    assert named["z"] == 12.0
+    assert named["dz"] == 12.0 - config.EMPTY_GATE_DBZ
+    assert named["speed"] == 5.0
+    assert named["new_valid"] == 1.0
+    assert named["neighbours"] == 1.0
+    stationary = dict(zip(grids.FEATURE_NAMES, features[2, 2], strict=True))
+    assert stationary["dz"] == pytest.approx(1.0)
+    assert stationary["new_valid"] == 0.0
+
+
+def test_feature_stream_needs_a_baseline():
+    stream = grids.FeatureStream()
+    for minute in range(0, 4 * 5, 5):
+        assert stream.push(_grid(minute)) is None
+    assert stream.push(_grid(20)) is not None
+
+
+def test_feature_stream_keeps_tilts_separate_and_forgets_old_sweeps():
+    stream = grids.FeatureStream()
+    for minute in range(0, 20, 5):
+        stream.push(_grid(minute, tilt=0.3))
+    assert stream.push(_grid(20, tilt=1.0)) is None
+    assert stream.push(_grid(21, tilt=0.3)) is not None
+    assert stream.push(_grid(300, tilt=0.3)) is None
+
+
+def test_feature_stream_baseline_is_the_median_of_the_past():
+    stream = grids.FeatureStream()
+    for minute, value in zip(range(0, 20, 5), (2.0, 4.0, 6.0, 100.0), strict=True):
+        stream.push(_grid(minute, np.full((4, 5), value), np.full((4, 5), 3.0)))
+    features, usable = stream.push(_grid(20, np.full((4, 5), 15.0), np.full((4, 5), 3.0)))
+    assert usable.all()
+    dz = features[..., grids.FEATURE_NAMES.index("dz")]
+    assert dz == pytest.approx(np.full((4, 5), 10.0))
+    assert features[..., grids.FEATURE_NAMES.index("new_valid")].max() == 0.0
+
+
+def test_fit_logistic_separates_shifted_classes():
+    rng = np.random.default_rng(0)
+    negative = rng.normal(0.0, 1.0, (400, len(grids.FEATURE_NAMES)))
+    positive = rng.normal(0.0, 1.0, (100, len(grids.FEATURE_NAMES)))
+    positive[:, 1] += 3.0
+    rows = np.vstack([negative, positive])
+    labels = np.concatenate([np.zeros(400), np.ones(100)])
+    fitted = model.fit_logistic(rows, labels)
+    scores = fitted.score(rows)
+    assert model.auc(scores[labels == 1], scores[labels == 0]) > 0.95
+    assert np.argmax(np.abs(fitted.weights)) == 1
+    restored = model.Logistic.from_dict(fitted.to_dict())
+    assert restored.score(rows) == pytest.approx(scores)
+
+
+def test_fit_logistic_on_noise_scores_near_half():
+    rng = np.random.default_rng(1)
+    rows = rng.normal(0.0, 1.0, (2000, len(grids.FEATURE_NAMES)))
+    labels = (rng.uniform(size=2000) < 0.2).astype(float)
+    scores = model.fit_logistic(rows, labels).score(rows)
+    assert abs(scores.mean() - 0.5) < 0.05
+    assert scores.std() < 0.05
+
+
+def test_auc():
+    assert model.auc(np.array([3.0, 4.0]), np.array([1.0, 2.0])) == 1.0
+    assert model.auc(np.array([1.0, 2.0]), np.array([3.0, 4.0])) == 0.0
+    assert model.auc(np.array([1.0, 1.0]), np.array([1.0, 1.0])) == 0.5
+    assert np.isnan(model.auc(np.array([]), np.array([1.0])))
+
+
+def test_split_train_dates_is_stable_and_proportional():
+    days = [date(2026, 1, 1) + timedelta(days=i) for i in range(50)]
+    train = model.split_train_dates(days + days[:10])
+    assert len(train) == 30
+    assert train == model.split_train_dates(list(reversed(days)))
+    assert train < set(days)
+
+
+def test_is_wet():
+    wet = np.array([1000.0, 50_000.0])
+    hold = config.PRECIP_HOLD_MIN * 60.0
+    flags = model.is_wet(np.array([1000.0, 1000.0 + hold, 1001.0 + hold, 49_000.0, 0.0]), wet)
+    assert flags.tolist() == [True, True, False, True, True]
+    assert not model.is_wet(np.array([5.0]), np.empty(0)).any()
+
+
+def test_rate_summary_pools_and_tests():
+    table = pd.DataFrame(
+        {
+            "sweeps_during": [10.0, 10.0, 0.0],
+            "hit_during": [2.0, 0.0, 0.0],
+            "sweeps_control": [20.0, 20.0, 20.0],
+            "hit_control": [2.0, 2.0, 5.0],
+        }
+    )
+    record = model.rate_summary(table, "hit")
+    assert record["flights"] == 2
+    assert record["rate_during"] == pytest.approx(0.1)
+    assert record["rate_control"] == pytest.approx(0.1)
+    assert record["likelihood_ratio"] == pytest.approx((2.1 / 21) / (4.1 / 41))
+    low, high = record["likelihood_ratio_ci95"]
+    assert low <= high
+    assert record["permutation"]["n_pairs"] == 2
+
+
+def test_rate_summary_with_no_usable_flights():
+    empty = pd.DataFrame(
+        {"sweeps_during": [0.0], "hit_during": [0.0], "sweeps_control": [5.0], "hit_control": [1.0]}
+    )
+    record = model.rate_summary(empty, "hit")
+    assert record["flights"] == 0
+    assert record["likelihood_ratio"] == 1.0
+
+
+def _dataset():
+    flights = pd.DataFrame(
+        {
+            "flight_id": ["a", "b"],
+            "takeoff": [3600.0, 9000.0],
+            "landing": [4800.0, 9600.0],
+            "train": [True, False],
+        }
+    )
+    others = (np.array(["a", "b"]), np.array([3600.0, 9000.0]), np.array([4800.0, 9600.0]))
+    return model.Dataset(flights, {}, others, [SQUARE], np.empty(0))
+
+
+def test_dataset_period():
+    data = _dataset()
+    first = next(data.flights.itertuples())
+    window = config.CLUSTER_WINDOW_MIN * 60.0
+    assert data.period(first, 4000.0) == "during"
+    assert data.period(first, 3000.0) == "control"
+    assert data.period(first, 4800.0 + window - 1.0) == ""
+    assert data.period(first, 4800.0 + window + 1.0) == "control"
+    assert data.period(first, 9300.0) == ""  # another logged flight is airborne
+    assert data.period(first, 0.0 - 1.0) == ""
+    assert data.period(first, 4800.0 + 3601.0) == ""
+
+
+def test_per_flight_counts():
+    bags = pd.DataFrame(
+        {
+            "flight_id": ["a", "a", "a", "b"],
+            "period": ["during", "during", "control", "control"],
+            "hit": [True, False, True, False],
+        }
+    )
+    counts = model.per_flight(bags, "hit").set_index("flight_id")
+    assert counts.loc["a", "sweeps_during"] == 2
+    assert counts.loc["a", "hit_during"] == 1
+    assert counts.loc["a", "hit_control"] == 1
+    assert counts.loc["b", "sweeps_during"] == 0
+    assert counts.loc["b", "sweeps_control"] == 1
+
+
+def test_evaluate_path_finds_a_planted_signal():
+    rng = np.random.default_rng(2)
+    bags, rows, offset = [], [], 0
+    for flight in range(40):
+        for sweep in range(12):
+            during = sweep < 4
+            block = rng.normal(0.0, 1.0, (6, len(grids.FEATURE_NAMES)))
+            if during:
+                block[0, 1] += 4.0
+            rows.append(block)
+            bags.append(
+                {
+                    "flight_id": f"f{flight}",
+                    "train": flight < 24,
+                    "period": "during" if during else "control",
+                    "time": float(sweep),
+                    "row_start": offset,
+                    "row_end": offset + 6,
+                    "strict_hit": False,
+                }
+            )
+            offset += 6
+    _, record, scored = model.evaluate_path(pd.DataFrame(bags), np.vstack(rows))
+    assert record["test_auc"] > 0.9
+    assert record["test_model_hit"]["likelihood_ratio"] > 3.0
+    assert record["test_model_hit"]["rate_control"] < 0.15
+    assert record["all_flights_strict_rule"]["likelihood_ratio"] == 1.0
+    assert {"score", "model_hit"} <= set(scored.columns)

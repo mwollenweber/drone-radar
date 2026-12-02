@@ -57,6 +57,7 @@ max-args = 8
 max-positional-arguments = 8
 max-locals = 30
 max-attributes = 16
+min-public-methods = 1
 
 [tool.pylint.typecheck]
 generated-members = ["pyart.*"]

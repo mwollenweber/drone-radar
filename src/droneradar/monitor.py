@@ -1,11 +1,10 @@
 """Live monitor: watch new radar volumes for suspected drone flights over New Orleans.
 
-The monitor applies the experiment's strict point-echo criterion to every gate
-inside the NOPD police district boundaries, then looks for a new cluster of
-hits that persists across sweeps. The experiment found that the per-sweep
-criterion alone does not separate drones from background, so every alert
-carries a confidence that is grounded in the backtest, not in the alert's own
-appearance.
+Each new volume is resampled onto a fixed grid over the city, every gate is
+scored by the trained model against that gate's own recent past, and a new,
+persistent cluster of high scores raises an alert. Detection is suspended
+while there is precipitation over the city. Every alert carries a confidence
+grounded in the model's held-out test, not in the alert's own appearance.
 """
 
 from __future__ import annotations
@@ -15,7 +14,6 @@ import logging
 import os
 import sys
 import time
-from collections import deque
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -24,378 +22,16 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import requests
-from matplotlib.path import Path as Polygon
-from numpy.typing import NDArray
 
 from droneradar import config, flights, geometry, radar
-from droneradar.detect import hit_cells
-from droneradar.geometry import FloatArray
+from droneradar.grids import FeatureStream, Sector, build_sector, scan_volume, sweep_hits
+from droneradar.model import MODEL_FILE, Logistic
 from droneradar.timeutil import iso_utc, nexrad_key_time
+from droneradar.tracking import CityMask, Cluster, Tracker, load_boundary
 
 os.environ.setdefault("PYART_QUIET", "1")
 
 log = logging.getLogger(__name__)
-
-_SECTOR_MARGIN_DEG = 1.5
-_SECTOR_MARGIN_GATES = 3
-CALIBRATION_FILE = "monitor_calibration.json"
-
-
-class CityMask:
-    """Point-in-polygon test for "over New Orleans".
-
-    Attributes:
-        polygons: Outer rings of the boundary, each an ``(n, 2)`` array of
-            ``lon, lat``.
-    """
-
-    def __init__(self, polygons: list[np.ndarray]) -> None:
-        """Build the mask.
-
-        Args:
-            polygons: Outer rings, each an ``(n, 2)`` array of ``lon, lat``.
-        """
-        self.polygons = [np.asarray(ring, dtype=float)[:, :2] for ring in polygons]
-        self._paths = [Polygon(ring) for ring in self.polygons]
-
-    def contains(self, lats: FloatArray, lons: FloatArray) -> NDArray[np.bool_]:
-        """Test which points fall inside the boundary.
-
-        Args:
-            lats: Latitudes, degrees north.
-            lons: Longitudes, degrees east.
-
-        Returns:
-            Boolean array with the shape of the inputs.
-        """
-        points = np.column_stack([np.ravel(lons), np.ravel(lats)])
-        inside = np.zeros(len(points), dtype=bool)
-        for path in self._paths:
-            inside |= path.contains_points(points)
-        return inside.reshape(np.shape(lats))
-
-    def vertices(self) -> tuple[FloatArray, FloatArray]:
-        """Return every boundary vertex.
-
-        Returns:
-            Tuple of latitudes and longitudes.
-        """
-        stacked = np.vstack(self.polygons)
-        return stacked[:, 1], stacked[:, 0]
-
-
-def parse_boundary(geojson: dict[str, Any]) -> list[np.ndarray]:
-    """Pull the outer rings out of a GeoJSON feature collection.
-
-    Args:
-        geojson: Feature collection of Polygon or MultiPolygon features.
-
-    Returns:
-        One ``(n, 2)`` array of ``lon, lat`` per outer ring. Holes are ignored.
-    """
-    rings: list[np.ndarray] = []
-    for feature in geojson.get("features", []):
-        shape = feature.get("geometry") or {}
-        if shape.get("type") == "Polygon":
-            rings.append(np.asarray(shape["coordinates"][0], dtype=float))
-        elif shape.get("type") == "MultiPolygon":
-            rings.extend(np.asarray(part[0], dtype=float) for part in shape["coordinates"])
-    return rings
-
-
-def load_boundary(data_dir: Path, session: requests.Session) -> list[np.ndarray]:
-    """Load the NOPD police district boundaries, fetching them once.
-
-    Args:
-        data_dir: Cache directory; the file is kept under ``monitor/``.
-        session: HTTP session used if the file is not cached yet.
-
-    Returns:
-        Outer rings of the eight districts.
-
-    Raises:
-        RuntimeError: If the source returns no polygons.
-    """
-    cache = data_dir / "monitor" / "police_districts.geojson"
-    if not cache.exists():
-        response = session.get(config.CITY_BOUNDARY_URL, params={"$limit": 100}, timeout=120)
-        response.raise_for_status()
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(response.text, encoding="utf-8")
-    rings = parse_boundary(json.loads(cache.read_text(encoding="utf-8")))
-    if not rings:
-        raise RuntimeError("city boundary source returned no polygons")
-    return rings
-
-
-@dataclass(frozen=True)
-class SweepHits:
-    """Strict-criterion hits over the city on one Doppler sweep.
-
-    Attributes:
-        time: Mean time of the sector's radials, seconds since the Unix epoch.
-        elevation: Mean elevation of the sweep, degrees.
-        lat: Latitude of each hit gate.
-        lon: Longitude of each hit gate.
-        dbz: Reflectivity of each hit gate, dBZ.
-        velocity: Radial velocity of each hit gate, m/s.
-    """
-
-    time: float
-    elevation: float
-    lat: FloatArray
-    lon: FloatArray
-    dbz: FloatArray
-    velocity: FloatArray
-
-
-def _sector(site: config.RadarSite, mask: CityMask) -> tuple[float, float, float, float]:
-    """Centre azimuth, half-width and surface-distance span of the city from a radar."""
-    lats, lons = mask.vertices()
-    azimuth, ground = geometry.azimuth_range(site.latitude, site.longitude, lats, lons)
-    centre = float(np.degrees(np.angle(np.exp(1j * np.radians(azimuth)).mean())) % 360.0)
-    half = float(np.abs(geometry.relative_azimuth(azimuth, centre)).max())
-    return centre, half + _SECTOR_MARGIN_DEG, float(ground.min()), float(ground.max())
-
-
-def scan_sweep(volume: Any, sweep: int, site: config.RadarSite, mask: CityMask) -> SweepHits:
-    """Find strict-criterion hits over the city on one sweep.
-
-    Args:
-        volume: Py-ART radar object.
-        sweep: Sweep index.
-        site: Radar the volume came from.
-        mask: City boundary.
-
-    Returns:
-        The hits, which may be empty.
-    """
-    centre, half, ground_lo, ground_hi = _sector(site, mask)
-    rays = volume.get_slice(sweep)
-    elevation = float(np.mean(volume.elevation["data"][rays]))
-    rel = geometry.relative_azimuth(volume.azimuth["data"][rays], centre)
-    order = np.argsort(rel)
-    picked = rays.start + order[np.abs(rel[order]) <= half]
-    ranges = volume.range["data"]
-    spacing = float(ranges[1] - ranges[0])
-    slants = geometry.slant_range_m([ground_lo, ground_hi], elevation, site.antenna_msl_m)
-    bounds = geometry.gate_index(slants, float(ranges[0]), spacing)
-    gates = slice(
-        max(int(bounds[0]) - _SECTOR_MARGIN_GATES, 0),
-        min(int(bounds[1]) + _SECTOR_MARGIN_GATES, ranges.size - 1) + 1,
-    )
-    empty = np.empty(0)
-    moment = float(
-        datetime.strptime(volume.time["units"].rsplit(" ", 1)[-1], "%Y-%m-%dT%H:%M:%SZ")
-        .replace(tzinfo=UTC)
-        .timestamp()
-    )
-    if picked.size == 0 or gates.stop <= gates.start:
-        return SweepHits(moment, elevation, empty, empty, empty, empty)
-    moment += float(np.mean(volume.time["data"][picked]))
-    refl = np.ma.filled(
-        volume.fields["reflectivity"]["data"][picked][:, gates].astype(np.float32), np.nan
-    )
-    velocity = np.ma.filled(
-        volume.fields["velocity"]["data"][picked][:, gates].astype(np.float32), np.nan
-    )
-    ground = geometry.ground_range_m(ranges[gates], elevation, site.antenna_msl_m)
-    lat, lon = geometry.gate_positions(
-        site.latitude, site.longitude, volume.azimuth["data"][picked], ground
-    )
-    hits = hit_cells(refl, velocity, mask.contains(lat, lon), np.ones(refl.shape))["strict"]
-    return SweepHits(
-        time=moment,
-        elevation=elevation,
-        lat=lat[hits],
-        lon=lon[hits],
-        dbz=refl[hits].astype(float),
-        velocity=velocity[hits].astype(float),
-    )
-
-
-def scan_volume(
-    path: str, site_id: str, boundary: list[np.ndarray]
-) -> tuple[str, list[SweepHits], str]:
-    """Scan every low-tilt Doppler sweep of one volume for hits over the city.
-
-    Args:
-        path: Local path of the Level II file.
-        site_id: Radar identifier.
-        boundary: City boundary rings from :func:`load_boundary`.
-
-    Returns:
-        The path, the per-sweep hits in time order, and an error message
-        (empty if the volume was read).
-    """
-    import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
-
-    site = config.RADARS[site_id]
-    mask = CityMask(boundary)
-    try:
-        volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
-    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-        return path, [], f"{type(exc).__name__}: {exc}"
-    fixed = np.round(volume.fixed_angle["data"], 1)
-    lowest = np.unique(fixed)[: config.N_LOWEST_TILTS]
-    sweeps = []
-    for sweep in np.flatnonzero(np.isin(fixed, lowest)):
-        rays = volume.get_slice(int(sweep))
-        if "velocity" not in volume.fields:
-            continue
-        if np.ma.getmaskarray(volume.fields["velocity"]["data"][rays]).all():
-            continue
-        sweeps.append(scan_sweep(volume, int(sweep), site, mask))
-    return path, sorted(sweeps, key=lambda item: item.time), ""
-
-
-@dataclass(frozen=True)
-class Cluster:
-    """A new, persistent group of hits: one suspected flight.
-
-    Attributes:
-        time: Time of the sweep that completed the cluster, Unix seconds.
-        lat: Mean latitude of the supporting hits.
-        lon: Mean longitude of the supporting hits.
-        sweeps_hit: Recent sweeps with a hit inside the cluster radius.
-        sweeps_seen: Recent sweeps examined.
-        peak_dbz: Strongest supporting hit, dBZ.
-        mean_speed: Mean absolute radial velocity of the supporting hits, m/s.
-    """
-
-    time: float
-    lat: float
-    lon: float
-    sweeps_hit: int
-    sweeps_seen: int
-    peak_dbz: float
-    mean_speed: float
-
-
-class Tracker:
-    """Turns per-sweep hits from one radar into clusters and alerts."""
-
-    def __init__(self) -> None:
-        """Start with no history."""
-        self._sweeps: deque[SweepHits] = deque()
-        self._alerted: list[Cluster] = []
-
-    def _split(self, now: float) -> tuple[list[SweepHits], list[SweepHits]]:
-        """Split history into the recent window and the quiet window before it."""
-        window = config.CLUSTER_WINDOW_MIN * 60.0
-        quiet = config.CLUSTER_QUIET_MIN * 60.0
-        recent = [s for s in self._sweeps if now - window <= s.time <= now]
-        before = [s for s in self._sweeps if now - window - quiet <= s.time < now - window]
-        return recent, before
-
-    def armed(self, now: float) -> bool:
-        """Report whether enough history exists to judge a spot as quiet.
-
-        Args:
-            now: Time of the latest sweep, Unix seconds.
-
-        Returns:
-            True once the quiet window holds enough sweeps.
-        """
-        return len(self._split(now)[1]) >= config.CLUSTER_MIN_QUIET_SWEEPS
-
-    def add(self, sweep: SweepHits) -> list[Cluster]:
-        """Add one sweep and return the clusters that are active at it.
-
-        Args:
-            sweep: Hits from the next sweep in time order.
-
-        Returns:
-            Active clusters, strongest support first, at most one per
-            cluster radius. Empty until the tracker is armed.
-        """
-        self._sweeps.append(sweep)
-        horizon = sweep.time - (config.CLUSTER_WINDOW_MIN + config.CLUSTER_QUIET_MIN + 5.0) * 60.0
-        while self._sweeps and self._sweeps[0].time < horizon:
-            self._sweeps.popleft()
-        recent, before = self._split(sweep.time)
-        if len(before) < config.CLUSTER_MIN_QUIET_SWEEPS or sweep.lat.size == 0:
-            return []
-        support = sum((_near_any(sweep, past) for past in recent), np.zeros(sweep.lat.size, int))
-        quiet_hits = sum((_near_any(sweep, past) for past in before), np.zeros(sweep.lat.size, int))
-        eligible = (support >= config.CLUSTER_MIN_SWEEPS) & (
-            quiet_hits <= config.CLUSTER_MAX_QUIET_HITS
-        )
-        clusters: list[Cluster] = []
-        taken = np.zeros(sweep.lat.size, dtype=bool)
-        for i in np.lexsort((-sweep.dbz, -support)):
-            if not eligible[i] or taken[i]:
-                continue
-            taken |= (
-                geometry.local_distance_m(sweep.lat[i], sweep.lon[i], sweep.lat, sweep.lon)
-                <= config.CLUSTER_RADIUS_M
-            )
-            clusters.append(_summarise(sweep, int(i), recent, int(support[i])))
-        return clusters
-
-    def new_alerts(self, clusters: list[Cluster]) -> list[Cluster]:
-        """Filter clusters down to those not already alerted on.
-
-        A cluster is dropped if an alert was raised within twice the cluster
-        radius during the refractory period.
-
-        Args:
-            clusters: Output of :meth:`add`.
-
-        Returns:
-            Clusters to alert on now.
-        """
-        fresh = []
-        for cluster in clusters:
-            cutoff = cluster.time - config.ALERT_REFRACTORY_MIN * 60.0
-            self._alerted = [past for past in self._alerted if past.time >= cutoff]
-            repeat = any(
-                geometry.local_distance_m(cluster.lat, cluster.lon, [past.lat], [past.lon])[0]
-                <= 2.0 * config.CLUSTER_RADIUS_M
-                for past in self._alerted
-            )
-            if not repeat:
-                self._alerted.append(cluster)
-                fresh.append(cluster)
-        return fresh
-
-
-def _near_any(sweep: SweepHits, past: SweepHits) -> NDArray[np.bool_]:
-    """For each hit in a sweep, whether an earlier sweep has a hit close to it."""
-    if past.lat.size == 0:
-        return np.zeros(sweep.lat.size, dtype=bool)
-    north = (sweep.lat[:, None] - past.lat[None, :]) * 110_850.0
-    east = (
-        (sweep.lon[:, None] - past.lon[None, :])
-        * 111_320.0
-        * np.cos(np.radians(sweep.lat))[:, None]
-    )
-    return (np.hypot(north, east) <= config.CLUSTER_RADIUS_M).any(axis=1)
-
-
-def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: int) -> Cluster:
-    """Describe the cluster around one seed hit from its supporting hits."""
-    lats, lons, dbz, speed = [], [], [], []
-    for past in recent:
-        if past.lat.size == 0:
-            continue
-        near = (
-            geometry.local_distance_m(sweep.lat[seed], sweep.lon[seed], past.lat, past.lon)
-            <= config.CLUSTER_RADIUS_M
-        )
-        lats.append(past.lat[near])
-        lons.append(past.lon[near])
-        dbz.append(past.dbz[near])
-        speed.append(np.abs(past.velocity[near]))
-    return Cluster(
-        time=sweep.time,
-        lat=float(np.concatenate(lats).mean()),
-        lon=float(np.concatenate(lons).mean()),
-        sweeps_hit=support,
-        sweeps_seen=len(recent),
-        peak_dbz=float(np.concatenate(dbz).max()),
-        mean_speed=float(np.concatenate(speed).mean()),
-    )
 
 
 @dataclass(frozen=True)
@@ -525,7 +161,7 @@ def confidence(
     """Estimate the probability that a cluster is a logged-style NOPD flight.
 
     The base rate of logged flights launched near the spot is updated with
-    the radar's backtest likelihood ratio (1 if there is no calibration).
+    the radar's held-out likelihood ratio (1 if there is no calibration).
 
     Args:
         cluster: The suspected flight.
@@ -556,7 +192,7 @@ def near_known_site(cluster: Cluster, log_model: FlightLog) -> bool:
 
 
 def load_calibration(results_dir: Path) -> dict[str, Any]:
-    """Read the backtest calibration, if the backtest has been run.
+    """Read the per-radar model records, if the model step has been run.
 
     Args:
         results_dir: Directory holding the calibration file.
@@ -564,7 +200,7 @@ def load_calibration(results_dir: Path) -> dict[str, Any]:
     Returns:
         Radar id mapped to its calibration record; empty if there is no file.
     """
-    path = results_dir / CALIBRATION_FILE
+    path = results_dir / MODEL_FILE
     if not path.exists():
         return {}
     return json.loads(path.read_text(encoding="utf-8")).get("radars", {})
@@ -591,10 +227,10 @@ def format_alert(
     chance = confidence(cluster, site_id, log_model, calibration)
     if record:
         low, high = record["likelihood_ratio_ci95"]
-        basis = f"backtest likelihood ratio {ratio:.2f} (95% CI {low:.2f} to {high:.2f}"
+        basis = f"held-out likelihood ratio {ratio:.2f} (95% CI {low:.2f} to {high:.2f}"
         basis += "; not distinguishable from chance)" if low <= 1.0 <= high else ")"
     else:
-        basis = "no backtest calibration found, likelihood ratio assumed 1"
+        basis = "no model calibration found, likelihood ratio assumed 1"
     nearest = log_model.nearest_site(cluster.lat, cluster.lon)
     if nearest is None:
         where = "no known NOPD launch sites loaded"
@@ -657,28 +293,85 @@ def load_flight_log(data_dir: Path, session: requests.Session) -> FlightLog:
     return FlightLog(frame)
 
 
+class RadarState:
+    """Per-radar state of the live monitor.
+
+    Attributes:
+        model: Fitted gate model.
+        threshold: Score a gate must exceed to count as a hit.
+        stream: Rolling per-gate baseline.
+        tracker: Cluster tracker.
+        sectors: Sector grid per tilt.
+    """
+
+    def __init__(self, record: dict[str, Any]) -> None:
+        """Set up from one radar's entry in the model file.
+
+        Args:
+            record: The radar's record, holding ``model`` and ``threshold``.
+        """
+        self.model = Logistic.from_dict(record["model"])
+        self.threshold = float(record["threshold"])
+        self.stream = FeatureStream()
+        self.tracker = Tracker()
+        self.sectors: dict[float, Sector] = {}
+
+    def clusters(self, grid: Any, site: config.RadarSite, mask: CityMask) -> list[Cluster]:
+        """Score one sweep and return the clusters that are new enough to alert on.
+
+        Args:
+            grid: The sweep on its sector grid.
+            site: Radar site.
+            mask: City boundary.
+
+        Returns:
+            Clusters not already alerted on; empty until a baseline exists.
+        """
+        result = self.stream.push(grid)
+        if result is None:
+            return []
+        if grid.tilt not in self.sectors:
+            self.sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
+        sector = self.sectors[grid.tilt]
+        if sector.lat.shape != grid.refl.shape:
+            return []
+        features, usable = result
+        hit = np.where(usable & sector.in_city, self.model.score(features), 0.0) > self.threshold
+        sweep = sweep_hits(grid, sector, hit)
+        return self.tracker.new_alerts(self.tracker.add(sweep))
+
+
 class Monitor:
-    """Polls the bucket and feeds new volumes through the trackers."""
+    """Polls the bucket and feeds new volumes through the model and trackers."""
 
     def __init__(self, data_dir: Path, results_dir: Path) -> None:
-        """Load the boundary, flight log and calibration.
+        """Load the boundary, flight log and trained model.
 
         Args:
             data_dir: Cache directory; volumes are kept under ``monitor/``.
-            results_dir: Directory holding the backtest calibration.
+            results_dir: Directory holding the model file.
+
+        Raises:
+            RuntimeError: If the model file is missing.
         """
         self.data_dir = data_dir
+        self.calibration = load_calibration(results_dir)
+        if not self.calibration:
+            raise RuntimeError(
+                f"{results_dir / MODEL_FILE} not found or empty; run `drone-radar model` first"
+            )
         with requests.Session() as session:
             self.boundary = load_boundary(data_dir, session)
             self.flight_log = load_flight_log(data_dir, session)
-        self.calibration = load_calibration(results_dir)
+        self.mask = CityMask(self.boundary)
         self.client = radar.s3_client()
-        self.trackers = {site_id: Tracker() for site_id in config.RADARS}
+        self.states = {site_id: RadarState(record) for site_id, record in self.calibration.items()}
         self.seen: set[str] = set()
         self.alerts = 0
         self.suppressed = 0
         self.min_confidence = 0.0
         self.near_only = False
+        self.wet_until = 0.0
 
     def poll(self, now: datetime) -> None:
         """Process every volume that has appeared since the last poll.
@@ -687,7 +380,7 @@ class Monitor:
             now: Current time (UTC).
         """
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
-        for site_id in config.RADARS:
+        for site_id in self.states:
             records = []
             for day in sorted({since.date(), now.date()}):
                 moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
@@ -710,11 +403,10 @@ class Monitor:
             once: Process what is available now and return.
         """
         log.info(
-            "Monitoring %s over %d boundary polygons; %d known NOPD launch sites; calibration: %s",
-            "/".join(config.RADARS),
+            "Monitoring %s over %d boundary polygons; %d known NOPD launch sites",
+            "/".join(self.states),
             len(self.boundary),
             len(self.flight_log.sites),
-            "loaded" if self.calibration else "none (run `drone-radar backtest`)",
         )
         try:
             while True:
@@ -727,17 +419,28 @@ class Monitor:
         log.info("Alerts printed: %d (suppressed by filters: %d)", self.alerts, self.suppressed)
 
     def _process(self, site_id: str, record: dict[str, Any], now: datetime) -> None:
-        """Download one volume, scan it and print any new alerts."""
+        """Download one volume, score it and print any new alerts."""
         dest = self.data_dir / "monitor" / site_id / record["key"].rsplit("/", 1)[-1]
         radar.download(self.client, record["key"], int(record["size"]), dest)
-        _, sweeps, error = scan_volume(str(dest), site_id, self.boundary)
+        grids, precip, error = scan_volume(str(dest), site_id, self.boundary)
         if error:
             log.warning("Could not read %s: %s", dest.name, error)
             return
-        tracker = self.trackers[site_id]
+        started = nexrad_key_time(dest.name).timestamp()
+        if precip > config.PRECIP_AREA_FRACTION:
+            if started > self.wet_until:
+                log.warning(
+                    "Precipitation over the city (%s, %.1f%% of the area): detection suspended",
+                    dest.name,
+                    100.0 * precip,
+                )
+            self.wet_until = max(self.wet_until, started + config.PRECIP_HOLD_MIN * 60.0)
         oldest = now.timestamp() - config.ALERT_MAX_AGE_MIN * 60.0
-        for sweep in sweeps:
-            for cluster in tracker.new_alerts(tracker.add(sweep)):
+        state = self.states[site_id]
+        for grid in grids:
+            if grid.time <= self.wet_until:
+                continue
+            for cluster in state.clusters(grid, config.RADARS[site_id], self.mask):
                 if cluster.time < oldest:
                     continue
                 chance = confidence(cluster, site_id, self.flight_log, self.calibration)
@@ -748,12 +451,7 @@ class Monitor:
                     continue
                 self.alerts += 1
                 emit(format_alert(cluster, site_id, self.flight_log, self.calibration))
-        log.info(
-            "%s: %d Doppler sweeps, %d hit gates over the city",
-            dest.name,
-            len(sweeps),
-            sum(sweep.lat.size for sweep in sweeps),
-        )
+        log.info("%s: %d Doppler sweeps processed", dest.name, len(grids))
 
     def _prune(self, site_id: str, now: datetime) -> None:
         """Delete this monitor's own cached volumes once they are no longer needed."""
@@ -779,7 +477,7 @@ def run(
 
     Args:
         data_dir: Cache directory.
-        results_dir: Directory holding the backtest calibration.
+        results_dir: Directory holding the model file.
         interval_s: Seconds between polls.
         once: Process what is available now and return.
         min_confidence: Print only alerts at or above this probability.

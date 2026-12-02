@@ -1,4 +1,4 @@
-"""Tests for the live monitor and its backtest."""
+"""Tests for the live monitor and the cluster tracker."""
 
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring
@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from droneradar import backtest, config, geometry, monitor
+from droneradar import config, geometry, model, monitor, tracking
 
 LAT, LON = 29.95, -90.07
 SQUARE = np.array([[-90.10, 29.90], [-90.00, 29.90], [-90.00, 30.00], [-90.10, 30.00]])
@@ -16,7 +16,7 @@ SQUARE = np.array([[-90.10, 29.90], [-90.00, 29.90], [-90.00, 30.00], [-90.10, 3
 def _sweep(minute, points=()):
     lat = np.array([p[0] for p in points], dtype=float)
     lon = np.array([p[1] for p in points], dtype=float)
-    return monitor.SweepHits(
+    return tracking.SweepHits(
         time=minute * 60.0,
         elevation=0.3,
         lat=lat,
@@ -32,7 +32,7 @@ def _quiet_history(tracker, start=0, stop=30, step=5):
 
 
 def test_city_mask_contains():
-    mask = monitor.CityMask([SQUARE])
+    mask = tracking.CityMask([SQUARE])
     inside = mask.contains(np.array([29.95, 29.95, 30.05]), np.array([-90.05, -89.95, -90.05]))
     assert inside.tolist() == [True, False, False]
     grid = mask.contains(np.full((2, 3), 29.95), np.full((2, 3), -90.05))
@@ -49,7 +49,7 @@ def test_parse_boundary_handles_polygons_and_multipolygons():
             {"geometry": None},
         ]
     }
-    rings = monitor.parse_boundary(geojson)
+    rings = tracking.parse_boundary(geojson)
     assert len(rings) == 3
     assert all(r.shape == (4, 2) for r in rings)
 
@@ -74,14 +74,14 @@ def test_local_distance_close_to_geodesic():
 
 
 def test_tracker_is_not_armed_without_quiet_history():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     for minute in (0, 4, 8):
         assert not tracker.add(_sweep(minute, [(LAT, LON)]))
     assert not tracker.armed(8 * 60.0)
 
 
 def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     _quiet_history(tracker)
     assert not tracker.add(_sweep(30, [(LAT, LON)]))
     assert not tracker.add(_sweep(34, [(LAT + 0.001, LON)]))
@@ -96,7 +96,7 @@ def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
 
 
 def test_tracker_ignores_hits_too_far_apart():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     _quiet_history(tracker)
     tracker.add(_sweep(30, [(LAT, LON)]))
     tracker.add(_sweep(34, [(LAT + 0.02, LON)]))
@@ -104,7 +104,7 @@ def test_tracker_ignores_hits_too_far_apart():
 
 
 def test_tracker_ignores_chronic_locations():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     for minute in range(0, 30, 5):
         tracker.add(_sweep(minute, [(LAT, LON)]))
     for minute in (30, 34):
@@ -113,7 +113,7 @@ def test_tracker_ignores_chronic_locations():
 
 
 def test_tracker_forgets_hits_older_than_the_window():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     _quiet_history(tracker, stop=60)
     tracker.add(_sweep(60, [(LAT, LON)]))
     tracker.add(_sweep(64, [(LAT, LON)]))
@@ -122,14 +122,14 @@ def test_tracker_forgets_hits_older_than_the_window():
 
 
 def test_tracker_reports_one_cluster_per_radius():
-    tracker = monitor.Tracker()
+    tracker = tracking.Tracker()
     _quiet_history(tracker)
     pair = [(LAT, LON), (LAT + 0.001, LON)]
     tracker.add(_sweep(30, pair))
     tracker.add(_sweep(34, pair))
     assert len(tracker.add(_sweep(38, pair))) == 1
     far = [(LAT, LON), (LAT + 0.05, LON)]
-    other = monitor.Tracker()
+    other = tracking.Tracker()
     _quiet_history(other)
     other.add(_sweep(30, far))
     other.add(_sweep(34, far))
@@ -137,11 +137,11 @@ def test_tracker_reports_one_cluster_per_radius():
 
 
 def test_new_alerts_respects_refractory_period():
-    tracker = monitor.Tracker()
-    first = monitor.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0)
-    again = monitor.Cluster(600.0, LAT + 0.002, LON, 3, 4, 8.0, 4.0)
-    elsewhere = monitor.Cluster(600.0, LAT + 0.05, LON, 3, 4, 8.0, 4.0)
-    later = monitor.Cluster(3600.0, LAT, LON, 3, 4, 8.0, 4.0)
+    tracker = tracking.Tracker()
+    first = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0)
+    again = tracking.Cluster(600.0, LAT + 0.002, LON, 3, 4, 8.0, 4.0)
+    elsewhere = tracking.Cluster(600.0, LAT + 0.05, LON, 3, 4, 8.0, 4.0)
+    later = tracking.Cluster(3600.0, LAT, LON, 3, 4, 8.0, 4.0)
     assert tracker.new_alerts([first]) == [first]
     assert tracker.new_alerts([again, elsewhere]) == [elsewhere]
     assert tracker.new_alerts([later]) == [later]
@@ -194,7 +194,7 @@ def test_confidence_label():
 
 
 def test_format_alert_near_known_site_with_calibration():
-    cluster = monitor.Cluster(1_796_000_000.0, LAT + 0.001, LON, 3, 5, 9.5, 4.2)
+    cluster = tracking.Cluster(1_796_000_000.0, LAT + 0.001, LON, 3, 5, 9.5, 4.2)
     calibration = {"TMSY": {"likelihood_ratio": 1.2, "likelihood_ratio_ci95": [0.7, 2.0]}}
     text = monitor.format_alert(cluster, "TMSY", _log(), calibration)
     assert text.startswith("=== SUSPECTED DRONE FLIGHT 2026-11-")
@@ -207,63 +207,18 @@ def test_format_alert_near_known_site_with_calibration():
 
 
 def test_format_alert_far_from_sites_without_calibration():
-    cluster = monitor.Cluster(1_796_000_000.0, LAT + 0.1, LON, 4, 4, 12.0, 6.0)
+    cluster = tracking.Cluster(1_796_000_000.0, LAT + 0.1, LON, 4, 4, 12.0, 6.0)
     text = monitor.format_alert(cluster, "KHDC", _log(), {})
     assert "not near a known NOPD launch site" in text
-    assert "no backtest calibration found" in text
+    assert "no model calibration found" in text
 
 
 def test_likelihood_ratio():
-    assert backtest.likelihood_ratio(10, 100, 10, 100) == pytest.approx(1.0)
-    assert backtest.likelihood_ratio(30, 100, 10, 100) == pytest.approx(30.5 / 10.5)
-    assert np.isfinite(backtest.likelihood_ratio(0, 10, 0, 50))
-
-
-def _replay(hit_minutes):
-    sweeps = [_sweep(m, [(LAT, LON)] if m in hit_minutes else ()) for m in range(0, 150, 4)]
-    others = pd.DataFrame({"start": [140 * 60.0], "end": [150 * 60.0]})
-    path = (np.array([LAT, LAT + 0.001]), np.array([LON, LON]))
-    return backtest.replay_flight(sweeps, path, (60 * 60.0, 80 * 60.0), others)
-
-
-def test_replay_flight_counts_cluster_during_flight():
-    out = _replay({60, 64, 68})
-    assert out["sweeps_during"] == 6
-    assert out["active_during"] == 1
-    assert out["active_control"] == 0
-    assert out["alerts"] == 1
-    assert out["sweeps_control"] > 0
-
-
-def test_replay_flight_counts_cluster_in_control_and_skips_other_flights():
-    out = _replay({100, 104, 108})
-    assert out["active_during"] == 0
-    assert out["active_control"] == 1
-    quiet = _replay(set())
-    # Sweeps from the other logged flight's takeoff onward are excluded either way.
-    assert quiet["sweeps_control"] == out["sweeps_control"]
-    assert quiet["alerts"] == 0
-
-
-def test_summarise_pools_flights():
-    table = pd.DataFrame(
-        {
-            "sweeps_during": [10.0, 10.0, 0.0],
-            "active_during": [2.0, 0.0, 0.0],
-            "sweeps_control": [20.0, 20.0, 20.0],
-            "active_control": [2.0, 2.0, 5.0],
-            "alerts": [3.0, 1.0, 2.0],
-            "armed_minutes": [60.0, 60.0, 60.0],
-        }
-    )
-    record = backtest.summarise(table)
-    assert record["flights"] == 2
-    assert record["rate_during"] == pytest.approx(0.1)
-    assert record["rate_control"] == pytest.approx(0.1)
-    assert record["likelihood_ratio"] == pytest.approx((2.5 / 21) / (4.5 / 41))
-    assert record["citywide_alerts_per_hour"] == pytest.approx(2.0)
-    low, high = record["likelihood_ratio_ci95"]
-    assert low <= record["likelihood_ratio"] <= high or low == high
+    assert model.likelihood_ratio(10, 100, 10, 100) == pytest.approx(1.0)
+    assert model.likelihood_ratio(0, 86, 0, 132) == 1.0
+    assert model.likelihood_ratio(30, 100, 10, 100) == pytest.approx(30.2 / 10.2)
+    assert 0.0 < model.likelihood_ratio(0, 10, 5, 50) < 1.0
+    assert np.isfinite(model.likelihood_ratio(3, 10, 0, 50))
 
 
 def test_percent():
@@ -274,8 +229,8 @@ def test_percent():
 
 def test_confidence_and_near_known_site():
     log_model = _log()
-    here = monitor.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0)
-    away = monitor.Cluster(0.0, LAT + 0.2, LON, 3, 4, 8.0, 4.0)
+    here = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0)
+    away = tracking.Cluster(0.0, LAT + 0.2, LON, 3, 4, 8.0, 4.0)
     calibration = {"KHDC": {"likelihood_ratio": 2.0, "likelihood_ratio_ci95": [1.5, 3.0]}}
     prior = log_model.base_rate(LAT, LON)
     assert monitor.confidence(here, "TMSY", log_model, calibration) == pytest.approx(prior)
