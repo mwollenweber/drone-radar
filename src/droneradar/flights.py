@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -13,7 +14,7 @@ import numpy as np
 import pandas as pd
 import requests
 
-from droneradar import config
+from droneradar import config, geometry
 from droneradar.timeutil import from_epoch_ms, iso_utc, parse_naive
 
 log = logging.getLogger(__name__)
@@ -370,3 +371,98 @@ def logged_epochs(flights_dir: Path) -> pd.DataFrame:
         start=intervals["start"].map(pd.Timestamp.timestamp),
         end=intervals["end"].map(pd.Timestamp.timestamp),
     )
+
+
+@dataclass(frozen=True)
+class LaunchSite:
+    """A spot the public log shows repeated NOPD launches from.
+
+    Attributes:
+        lat: Mean latitude of the logged takeoff points.
+        lon: Mean longitude of the logged takeoff points.
+        launches: Number of logged launches.
+    """
+
+    lat: float
+    lon: float
+    launches: int
+
+
+class FlightLog:
+    """What the public flight log says about where and how often NOPD flies."""
+
+    def __init__(self, socrata: pd.DataFrame) -> None:
+        """Summarise the log.
+
+        Args:
+            socrata: Output of :func:`droneradar.flights.fetch_socrata` or its
+                cached copy.
+        """
+        located = socrata.dropna(subset=["latitude", "longitude"])
+        self.lat = located["latitude"].to_numpy(dtype=float)
+        self.lon = located["longitude"].to_numpy(dtype=float)
+        self.duration_s = located["total_flight_time"].fillna(0.0).to_numpy(dtype=float)
+        span = socrata["takeoff_utc"].max() - socrata["takeoff_utc"].min()
+        self.span_s = max(span.total_seconds(), 1.0)
+        grid = config.KNOWN_SITE_GRID_DEG
+        cells = located.assign(
+            cell_lat=(located["latitude"] / grid).round(),
+            cell_lon=(located["longitude"] / grid).round(),
+        ).groupby(["cell_lat", "cell_lon"])
+        self.sites = [
+            LaunchSite(
+                float(group["latitude"].mean()), float(group["longitude"].mean()), len(group)
+            )
+            for _, group in cells
+            if len(group) >= config.KNOWN_SITE_MIN_LAUNCHES
+        ]
+
+    def nearest_site(self, lat: float, lon: float) -> tuple[LaunchSite, float] | None:
+        """Find the nearest known launch site.
+
+        Args:
+            lat: Latitude, degrees north.
+            lon: Longitude, degrees east.
+
+        Returns:
+            The site and its distance in metres, or None if the log has none.
+        """
+        if not self.sites:
+            return None
+        distance = geometry.local_distance_m(
+            lat, lon, [site.lat for site in self.sites], [site.lon for site in self.sites]
+        )
+        best = int(np.argmin(distance))
+        return self.sites[best], float(distance[best])
+
+    def base_rate(self, lat: float, lon: float) -> float:
+        """Share of the log's span with a logged flight launched near a point.
+
+        Args:
+            lat: Latitude, degrees north.
+            lon: Longitude, degrees east.
+
+        Returns:
+            A probability, never below :data:`config.PRIOR_FLOOR`.
+        """
+        near = geometry.local_distance_m(lat, lon, self.lat, self.lon) <= config.PRIOR_RADIUS_M
+        return float(max(self.duration_s[near].sum() / self.span_s, config.PRIOR_FLOOR))
+
+
+def load_flight_log(data_dir: Path, session: requests.Session) -> FlightLog:
+    """Load the Socrata flight log from cache, fetching it if needed.
+
+    Args:
+        data_dir: Cache directory.
+        session: HTTP session used if the log is not cached.
+
+    Returns:
+        The flight log summary.
+    """
+    cache = data_dir / "flights" / "socrata.csv"
+    if cache.exists():
+        return FlightLog(load_frame(cache))
+    frame = fetch_socrata(session)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(cache, index=False)
+    return FlightLog(frame)

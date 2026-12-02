@@ -194,7 +194,8 @@ class Tracker:
 
         Returns:
             Active clusters, strongest support first, at most one per
-            cluster radius. Empty until the tracker is armed.
+            cluster radius, leaving out any whose hits moved faster than a
+            drone can fly. Empty until the tracker is armed.
         """
         self._sweeps.append(sweep)
         horizon = sweep.time - (config.CLUSTER_WINDOW_MIN + config.CLUSTER_QUIET_MIN + 5.0) * 60.0
@@ -217,7 +218,9 @@ class Tracker:
                 geometry.local_distance_m(sweep.lat[i], sweep.lon[i], sweep.lat, sweep.lon)
                 <= config.CLUSTER_RADIUS_M
             )
-            clusters.append(_summarise(sweep, int(i), recent, int(support[i])))
+            cluster = _summarise(sweep, int(i), recent, int(support[i]))
+            if np.isnan(cluster.track_speed) or cluster.track_speed <= config.MAX_DRONE_SPEED:
+                clusters.append(cluster)
         return clusters
 
     def new_alerts(self, clusters: list[Cluster]) -> list[Cluster]:

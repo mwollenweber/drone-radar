@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from droneradar import config, geometry, model, monitor, tracking
+from droneradar import config, flights, geometry, model, monitor, tracking
 
 LAT, LON = 29.95, -90.07
 SQUARE = np.array([[-90.10, 29.90], [-90.00, 29.90], [-90.00, 30.00], [-90.10, 30.00]])
@@ -158,7 +158,7 @@ def _log():
             ),
         }
     )
-    return monitor.FlightLog(frame)
+    return flights.FlightLog(frame)
 
 
 def test_flight_log_finds_repeat_launch_sites():
@@ -321,7 +321,8 @@ def test_alert_text_and_record_include_height_velocity_direction():
     calibration = {"TMSY": {"likelihood_ratio": 1.0, "likelihood_ratio_ci95": [0.5, 2.0]}}
     text = monitor.format_alert(cluster, "TMSY", _log(), calibration)
     assert "Height:      between about" in text
-    assert "0.3 and 1.0 degree tilts" in text
+    assert "and 122 m above sea level" in text
+    assert "cap flight at 122 m / 400 ft" in text
     assert "Velocity:    radial 4.2 m/s toward the radar" in text
     assert "Direction:   heading 270 degrees (W)" in text
     record = monitor.alert_record(cluster, "TMSY", _log(), calibration)
@@ -332,3 +333,27 @@ def test_alert_text_and_record_include_height_velocity_direction():
     assert record["height_low_m"] < record["height_high_m"]
     assert record["near_known_site"]
     assert 0.0 < record["confidence"] < 1.0
+
+
+def test_describe_height_flags_a_beam_above_the_ceiling():
+    low_beam = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0, tilts=(0.3,))
+    high_beam = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0, tilts=(1.0,))
+    assert monitor.describe_height(low_beam, "TMSY").startswith("between about")
+    assert monitor.describe_height(high_beam, "TMSY").startswith("outside the flight envelope")
+    record = monitor.alert_record(low_beam, "TMSY", _log(), {})
+    assert record["height_high_m"] == round(config.MAX_ALTITUDE_M)
+    assert record["beam_top_m"] > record["height_high_m"]
+
+
+def test_tracker_drops_clusters_moving_faster_than_a_drone():
+    tracker = tracking.Tracker()
+    _quiet_history(tracker)
+    # 0.004 deg of latitude (443 m) in 6 s is far beyond 20 m/s, yet inside the cluster radius.
+    tracker.add(_sweep(30.0, [(LAT, LON)]))
+    tracker.add(_sweep(30.1, [(LAT + 0.004, LON)]))
+    assert not tracker.add(_sweep(30.2, [(LAT + 0.004, LON)]))
+    slow = tracking.Tracker()
+    _quiet_history(slow)
+    slow.add(_sweep(30.0, [(LAT, LON)]))
+    slow.add(_sweep(34.0, [(LAT + 0.004, LON)]))
+    assert len(slow.add(_sweep(38.0, [(LAT + 0.004, LON)]))) == 1

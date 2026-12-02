@@ -15,7 +15,7 @@ import logging
 import os
 from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,13 +27,13 @@ from scipy import optimize, stats
 
 from droneradar import config, geometry
 from droneradar.detect import hit_cells, paired_permutation
-from droneradar.flights import load_frame, load_paths, logged_epochs
+from droneradar.flights import FlightLog, load_frame, load_paths, logged_epochs
 from droneradar.grids import (
     FEATURE_NAMES,
     FeatureStream,
     Sector,
+    SectorCache,
     SweepGrid,
-    build_sector,
     gate_features,
     inject_target,
     load_scan,
@@ -42,7 +42,7 @@ from droneradar.grids import (
 )
 from droneradar.radar import volume_root
 from droneradar.timeutil import LOCAL_TZ, iso_utc, nexrad_key_time
-from droneradar.tracking import CityMask, Tracker, load_boundary
+from droneradar.tracking import Tracker, load_boundary
 
 os.environ.setdefault("PYART_QUIET", "1")
 
@@ -309,6 +309,7 @@ class Dataset:
             (Unix seconds).
         boundary: City boundary rings.
         wet_starts: Sorted start times of wet volumes.
+        sites: Latitudes and longitudes of known NOPD launch sites.
     """
 
     flights: pd.DataFrame
@@ -316,6 +317,7 @@ class Dataset:
     others: tuple[np.ndarray, np.ndarray, np.ndarray]
     boundary: list[np.ndarray]
     wet_starts: np.ndarray
+    sites: tuple[np.ndarray, np.ndarray] = field(default_factory=lambda: (np.empty(0), np.empty(0)))
 
     def period(self, flight: Any, moment: float) -> str:
         """Classify a sweep time relative to one flight.
@@ -437,8 +439,7 @@ def collect_bags(
         strict rule fired in it; and the stacked feature rows.
     """
     site = config.RADARS[site_id]
-    mask = CityMask(data.boundary)
-    sectors: dict[float, Sector] = {}
+    cache = SectorCache(site, data.boundary, data.sites)
     masks: dict[tuple[str, float], np.ndarray] = {}
     takeoff = data.flights["takeoff"].to_numpy()
     landing = data.flights["landing"].to_numpy()
@@ -450,11 +451,10 @@ def collect_bags(
     for grid, features, usable, baseline in iter_sweeps(
         scan_dir, site_id, volumes, data.wet_starts
     ):
-        if grid.tilt not in sectors:
-            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
-        sector = sectors[grid.tilt]
-        if sector.lat.shape != grid.refl.shape:
+        found = cache.get(grid.tilt, grid.refl.shape)
+        if found is None:
             continue
+        sector, eligible = found
         strict = None
         for index in np.flatnonzero(
             (takeoff - margin <= grid.time) & (grid.time <= landing + margin)
@@ -465,7 +465,9 @@ def collect_bags(
                 continue
             key = (flight.flight_id, grid.tilt)
             if key not in masks:
-                masks[key] = path_mask(sector, site, grid.tilt, data.paths[flight.flight_id])
+                masks[key] = (
+                    path_mask(sector, site, grid.tilt, data.paths[flight.flight_id]) & eligible
+                )
             if not masks[key].any():
                 continue
             if strict is None:
@@ -597,20 +599,17 @@ def score_thresholds(
         usable city gates on training days, ascending and without repeats.
     """
     site = config.RADARS[site_id]
-    mask = CityMask(data.boundary)
+    cache = SectorCache(site, data.boundary, data.sites)
     train_dates = set(data.flights.loc[data.flights["train"], "date"])
     rng = np.random.default_rng(config.SPLIT_SEED)
-    sectors: dict[float, Sector] = {}
     sample: list[np.ndarray] = []
     for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
         if datetime.fromtimestamp(grid.time, LOCAL_TZ).date() not in train_dates:
             continue
-        if grid.tilt not in sectors:
-            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
-        sector = sectors[grid.tilt]
-        if sector.lat.shape != grid.refl.shape:
+        found = cache.get(grid.tilt, grid.refl.shape)
+        if found is None:
             continue
-        scores = model.score(features[usable & sector.in_city])
+        scores = model.score(features[usable & found[1]])
         sample.append(scores[rng.uniform(size=scores.size) < config.SCORE_SAMPLE_FRACTION])
     pooled = np.concatenate(sample) if sample else np.array([0.5])
     return sorted({float(value) for value in np.quantile(pooled, config.SCORE_QUANTILES)})
@@ -640,21 +639,19 @@ def replay_city(
         tracker was armed, the active clusters and the number of new alerts.
     """
     site = config.RADARS[site_id]
-    mask = CityMask(data.boundary)
-    sectors: dict[float, Sector] = {}
+    cache = SectorCache(site, data.boundary, data.sites)
     trackers = {threshold: Tracker() for threshold in thresholds}
     timeline: dict[float, list[tuple[float, bool, list[Any], int]]] = {t: [] for t in trackers}
     previous = 0.0
     for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
-        if grid.tilt not in sectors:
-            sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
-        sector = sectors[grid.tilt]
-        if sector.lat.shape != grid.refl.shape:
+        found = cache.get(grid.tilt, grid.refl.shape)
+        if found is None:
             continue
+        sector, eligible = found
         if grid.time - previous > _GAP_S:
             trackers = {threshold: Tracker() for threshold in thresholds}
         previous = grid.time
-        scores = np.where(usable & sector.in_city, model.score(features), 0.0)
+        scores = np.where(usable & eligible, model.score(features), 0.0)
         for threshold, tracker in trackers.items():
             hit = scores > threshold
             clusters = tracker.add(sweep_hits(grid, sector, hit))
@@ -769,7 +766,9 @@ def load_dataset(data_dir: Path) -> tuple[Dataset, pd.DataFrame]:
         epochs["start"].to_numpy(dtype=float),
         epochs["end"].to_numpy(dtype=float),
     )
-    return Dataset(flights, paths, others, boundary, np.empty(0)), plan
+    known = FlightLog(load_frame(flights_dir / "socrata.csv")).sites
+    sites = (np.array([s.lat for s in known]), np.array([s.lon for s in known]))
+    return Dataset(flights, paths, others, boundary, np.empty(0), sites), plan
 
 
 def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> pd.DataFrame:
@@ -829,10 +828,16 @@ def run(data_dir: Path, results_dir: Path) -> None:
         "test_days": len(test_dates),
         "volumes_scanned": len(scanned) - len(failed),
         "volumes_wet": len(wet),
+        "bounds": {
+            "max_altitude_m": config.MAX_ALTITUDE_M,
+            "max_speed_m_s": config.MAX_DRONE_SPEED,
+            "max_site_distance_m": config.MAX_SITE_DISTANCE_M,
+            "known_launch_sites": len(data.sites[0]),
+        },
         "radars": {},
     }
     tables = []
-    for site_id in config.RADARS:
+    for site_id, site in config.RADARS.items():
         volumes = scanned.loc[(scanned["site"] == site_id) & (scanned["error"] == ""), "volume"]
         bags, rows = collect_bags(site_id, data_dir / "scan", list(volumes), data)
         if bags.empty or not bags["train"].any() or bags["train"].all():
@@ -856,6 +861,10 @@ def run(data_dir: Path, results_dir: Path) -> None:
         record.update(
             {
                 "model": model.to_dict(),
+                "coverage": {
+                    f"{tilt:.1f}": SectorCache(site, data.boundary, data.sites).coverage(tilt)
+                    for tilt in config.LOWEST_TILTS[site_id]
+                },
                 "threshold": threshold,
                 "train_alerts_per_hour_by_threshold": {f"{t:.5f}": rates[t] for t in rates},
                 "train_city": evaluate_city(timeline[threshold], data, train=True),

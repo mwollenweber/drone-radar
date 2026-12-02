@@ -15,100 +15,23 @@ import logging
 import os
 import sys
 import time
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-import pandas as pd
 import requests
 
-from droneradar import config, flights, geometry, radar
-from droneradar.grids import FeatureStream, Sector, build_sector, scan_volume, sweep_hits
+from droneradar import config, geometry, radar
+from droneradar.flights import FlightLog, load_flight_log
+from droneradar.grids import FeatureStream, SectorCache, scan_volume, sweep_hits
 from droneradar.model import MODEL_FILE, Logistic
 from droneradar.timeutil import iso_utc, nexrad_key_time
-from droneradar.tracking import CityMask, Cluster, Tracker, load_boundary
+from droneradar.tracking import Cluster, Tracker, load_boundary
 
 os.environ.setdefault("PYART_QUIET", "1")
 
 log = logging.getLogger(__name__)
-
-
-@dataclass(frozen=True)
-class LaunchSite:
-    """A spot the public log shows repeated NOPD launches from.
-
-    Attributes:
-        lat: Mean latitude of the logged takeoff points.
-        lon: Mean longitude of the logged takeoff points.
-        launches: Number of logged launches.
-    """
-
-    lat: float
-    lon: float
-    launches: int
-
-
-class FlightLog:
-    """What the public flight log says about where and how often NOPD flies."""
-
-    def __init__(self, socrata: pd.DataFrame) -> None:
-        """Summarise the log.
-
-        Args:
-            socrata: Output of :func:`droneradar.flights.fetch_socrata` or its
-                cached copy.
-        """
-        located = socrata.dropna(subset=["latitude", "longitude"])
-        self.lat = located["latitude"].to_numpy(dtype=float)
-        self.lon = located["longitude"].to_numpy(dtype=float)
-        self.duration_s = located["total_flight_time"].fillna(0.0).to_numpy(dtype=float)
-        span = socrata["takeoff_utc"].max() - socrata["takeoff_utc"].min()
-        self.span_s = max(span.total_seconds(), 1.0)
-        grid = config.KNOWN_SITE_GRID_DEG
-        cells = located.assign(
-            cell_lat=(located["latitude"] / grid).round(),
-            cell_lon=(located["longitude"] / grid).round(),
-        ).groupby(["cell_lat", "cell_lon"])
-        self.sites = [
-            LaunchSite(
-                float(group["latitude"].mean()), float(group["longitude"].mean()), len(group)
-            )
-            for _, group in cells
-            if len(group) >= config.KNOWN_SITE_MIN_LAUNCHES
-        ]
-
-    def nearest_site(self, lat: float, lon: float) -> tuple[LaunchSite, float] | None:
-        """Find the nearest known launch site.
-
-        Args:
-            lat: Latitude, degrees north.
-            lon: Longitude, degrees east.
-
-        Returns:
-            The site and its distance in metres, or None if the log has none.
-        """
-        if not self.sites:
-            return None
-        distance = geometry.local_distance_m(
-            lat, lon, [site.lat for site in self.sites], [site.lon for site in self.sites]
-        )
-        best = int(np.argmin(distance))
-        return self.sites[best], float(distance[best])
-
-    def base_rate(self, lat: float, lon: float) -> float:
-        """Share of the log's span with a logged flight launched near a point.
-
-        Args:
-            lat: Latitude, degrees north.
-            lon: Longitude, degrees east.
-
-        Returns:
-            A probability, never below :data:`config.PRIOR_FLOOR`.
-        """
-        near = geometry.local_distance_m(lat, lon, self.lat, self.lon) <= config.PRIOR_RADIUS_M
-        return float(max(self.duration_s[near].sum() / self.span_s, config.PRIOR_FLOOR))
 
 
 def posterior(prior: float, likelihood_ratio: float) -> float:
@@ -236,22 +159,25 @@ def beam_band(cluster: Cluster, site_id: str) -> tuple[float, float]:
 
 
 def describe_height(cluster: Cluster, site_id: str) -> str:
-    """Say what the radar can tell about a cluster's height.
+    """Say what the radar and the flight rules together imply about height.
 
     Args:
         cluster: The suspected flight.
         site_id: Radar that produced it.
 
     Returns:
-        The beam's height band at that range and the tilts it comes from.
+        The height range a compliant drone could occupy inside the beam: from
+        the bottom of the beam up to the 400 ft ceiling, with the full beam
+        span for context.
     """
     low, high = beam_band(cluster, site_id)
-    tilts = cluster.tilts or (config.RADARS[site_id].lowest_tilt_deg,)
-    angles = " and ".join(f"{tilt:.1f}" for tilt in tilts)
+    ceiling = config.MAX_ALTITUDE_M
+    span = f"beam here spans {low:.0f} to {high:.0f} m"
+    if low > ceiling:
+        return f"outside the flight envelope: {span}, above the {ceiling:.0f} m (400 ft) ceiling"
     return (
-        f"between about {low:.0f} and {high:.0f} m above sea level "
-        f"(beam of the {angles} degree tilt{'s' if len(tilts) > 1 else ''} at this range; "
-        "not resolved further)"
+        f"between about {low:.0f} and {min(high, ceiling):.0f} m above sea level "
+        f"({span}; NOPD policy and FAA rules cap flight at {ceiling:.0f} m / 400 ft)"
     )
 
 
@@ -315,7 +241,8 @@ def alert_record(
         "latitude": round(cluster.lat, 5),
         "longitude": round(cluster.lon, 5),
         "height_low_m": round(low),
-        "height_high_m": round(high),
+        "height_high_m": round(min(high, config.MAX_ALTITUDE_M)),
+        "beam_top_m": round(high),
         "radial_velocity_m_s": round(cluster.radial_velocity, 2),
         "ground_speed_m_s": round(cluster.track_speed, 2),
         "heading_deg": round(cluster.track_heading, 1),
@@ -399,25 +326,6 @@ def emit(text: str) -> None:
     sys.stdout.flush()
 
 
-def load_flight_log(data_dir: Path, session: requests.Session) -> FlightLog:
-    """Load the Socrata flight log from cache, fetching it if needed.
-
-    Args:
-        data_dir: Cache directory.
-        session: HTTP session used if the log is not cached.
-
-    Returns:
-        The flight log summary.
-    """
-    cache = data_dir / "flights" / "socrata.csv"
-    if cache.exists():
-        return FlightLog(flights.load_frame(cache))
-    frame = flights.fetch_socrata(session)
-    cache.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_csv(cache, index=False)
-    return FlightLog(frame)
-
-
 class RadarState:
     """Per-radar state of the live monitor.
 
@@ -426,44 +334,43 @@ class RadarState:
         threshold: Score a gate must exceed to count as a hit.
         stream: Rolling per-gate baseline.
         tracker: Cluster tracker.
-        sectors: Sector grid per tilt.
+        cache: Sector grids and the gates that fit the flight envelope.
     """
 
-    def __init__(self, record: dict[str, Any]) -> None:
+    def __init__(self, record: dict[str, Any], cache: SectorCache) -> None:
         """Set up from one radar's entry in the model file.
 
         Args:
             record: The radar's record, holding ``model`` and ``threshold``.
+            cache: Sector grids for this radar.
         """
         self.model = Logistic.from_dict(record["model"])
         self.threshold = float(record["threshold"])
         self.stream = FeatureStream()
         self.tracker = Tracker()
-        self.sectors: dict[float, Sector] = {}
+        self.cache = cache
 
-    def clusters(self, grid: Any, site: config.RadarSite, mask: CityMask) -> list[Cluster]:
+    def clusters(self, grid: Any) -> list[Cluster]:
         """Score one sweep and return the clusters that are new enough to alert on.
+
+        Only gates that fit the flight envelope can produce a hit: over the
+        city, within reach of a known launch site, and low enough for the
+        beam to include the altitude ceiling.
 
         Args:
             grid: The sweep on its sector grid.
-            site: Radar site.
-            mask: City boundary.
 
         Returns:
             Clusters not already alerted on; empty until a baseline exists.
         """
         result = self.stream.push(grid)
-        if result is None:
+        found = self.cache.get(grid.tilt, grid.refl.shape)
+        if result is None or found is None:
             return []
-        if grid.tilt not in self.sectors:
-            self.sectors[grid.tilt] = build_sector(site, mask, grid.tilt)
-        sector = self.sectors[grid.tilt]
-        if sector.lat.shape != grid.refl.shape:
-            return []
+        sector, eligible = found
         features, usable = result
-        hit = np.where(usable & sector.in_city, self.model.score(features), 0.0) > self.threshold
-        sweep = sweep_hits(grid, sector, hit)
-        return self.tracker.new_alerts(self.tracker.add(sweep))
+        hit = np.where(usable & eligible, self.model.score(features), 0.0) > self.threshold
+        return self.tracker.new_alerts(self.tracker.add(sweep_hits(grid, sector, hit)))
 
 
 class Monitor:
@@ -488,9 +395,13 @@ class Monitor:
         with requests.Session() as session:
             self.boundary = load_boundary(data_dir, session)
             self.flight_log = load_flight_log(data_dir, session)
-        self.mask = CityMask(self.boundary)
         self.client = radar.s3_client()
-        self.states = {site_id: RadarState(record) for site_id, record in self.calibration.items()}
+        known = self.flight_log.sites
+        launch = (np.array([s.lat for s in known]), np.array([s.lon for s in known]))
+        self.states = {
+            site_id: RadarState(record, SectorCache(config.RADARS[site_id], self.boundary, launch))
+            for site_id, record in self.calibration.items()
+        }
         self.seen: set[str] = set()
         self.alerts = 0
         self.suppressed = 0
@@ -565,7 +476,7 @@ class Monitor:
         for grid in grids:
             if grid.time <= self.wet_until:
                 continue
-            for cluster in state.clusters(grid, config.RADARS[site_id], self.mask):
+            for cluster in state.clusters(grid):
                 if cluster.time < oldest:
                     continue
                 chance = confidence(cluster, site_id, self.flight_log, self.calibration)

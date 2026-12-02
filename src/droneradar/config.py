@@ -185,6 +185,23 @@ SENSITIVITY_DBZ = (-10.0, -5.0, 0.0, 5.0, 10.0, 15.0)
 # Precipitation: detection is suspended this long either side of a wet volume.
 PRECIP_HOLD_MIN = 30.0
 
+# --- Flight envelope: what a logged NOPD flight can look like -------------------
+# Height. The flight logs carry no altitude. NOPD Operations Manual Chapter 43.5
+# (revised 2026-07-01), paragraph 50(d): "The sUAS shall not be operated above an
+# altitude of 400 feet Above Ground Level (AGL), except in those situations
+# allowed by FAA regulations." 14 CFR 107.51(b) sets the same ceiling, with an
+# exception within 400 feet of a structure that is not modelled here.
+MAX_ALTITUDE_M = 400 * FEET_TO_M
+# Speed. The logs carry no speed and the policy sets none. 14 CFR 107.51(a)
+# allows 87 knots (44.7 m/s); the airframe's published top speed is 20 m/s, and
+# steps along logged paths stop at about 20 m (`drone-radar envelope`), so
+# MAX_DRONE_SPEED above (20 m/s) is used as the bound.
+FAA_MAX_SPEED_M_S = 87 * 0.514444
+# Distance. The farthest any logged flight went from its own launch point is
+# 3,249 m (`drone-radar envelope`), rounded up here.
+MAX_SITE_DISTANCE_M = 3250.0
+LOWEST_TILTS = {"KHDC": (0.3, 0.5), "TMSY": (0.3, 1.0)}
+
 # --- Paths ---------------------------------------------------------------------
 DEFAULT_DATA_DIR = Path("data")
 DEFAULT_RESULTS_DIR = Path("results")

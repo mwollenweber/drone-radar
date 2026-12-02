@@ -7,7 +7,18 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from droneradar import config, detect, extract, flights, model, monitor, plots, radar, verify
+from droneradar import (
+    config,
+    detect,
+    envelope,
+    extract,
+    flights,
+    model,
+    monitor,
+    plots,
+    radar,
+    verify,
+)
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +43,10 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
         "plots": (
             "draw the report figures from the result tables",
             plots.run,
+        ),
+        "envelope": (
+            "measure speed and reach from every logged path and record the flight bounds",
+            envelope.run,
         ),
         "sensitivity": (
             "inject synthetic targets along flight paths to measure what could be detected",

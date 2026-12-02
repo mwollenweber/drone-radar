@@ -244,12 +244,16 @@ def gate_features(
 
     Returns:
         Features shaped ``(radial, gate, len(FEATURE_NAMES))`` and a mask of
-        the gates worth scoring: those with a moving echo.
+        the gates worth scoring: those with an echo moving no faster than a
+        drone can fly.
     """
     with np.errstate(invalid="ignore"):
         speed = np.abs(grid.velocity)
         usable = (
-            np.isfinite(grid.refl) & np.isfinite(speed) & (speed >= config.HIT_MIN_ABS_VELOCITY)
+            np.isfinite(grid.refl)
+            & np.isfinite(speed)
+            & (speed >= config.HIT_MIN_ABS_VELOCITY)
+            & (speed <= config.MAX_DRONE_SPEED)
         )
     refl = np.where(np.isfinite(grid.refl), grid.refl, config.EMPTY_GATE_DBZ)
     base = np.where(np.isfinite(base_refl), base_refl, config.EMPTY_GATE_DBZ)
@@ -358,3 +362,85 @@ def inject_target(
     power = 10.0 ** (dbz / 10.0) + (10.0 ** (existing / 10.0) if np.isfinite(existing) else 0.0)
     refl[cell] = 10.0 * np.log10(power)
     return SweepGrid(grid.time, grid.tilt, refl, velocity, widths)
+
+
+class SectorCache:
+    """Sector grids for one radar, with the gates a logged-style flight could occupy.
+
+    A gate is eligible when it is over the city, within
+    :data:`config.MAX_SITE_DISTANCE_M` of a known NOPD launch site, and low
+    enough that the bottom of the beam is at or below the altitude ceiling.
+    """
+
+    def __init__(
+        self,
+        site: config.RadarSite,
+        boundary: list[np.ndarray],
+        launch_sites: tuple[np.ndarray, np.ndarray],
+    ) -> None:
+        """Set up the cache.
+
+        Args:
+            site: Radar site.
+            boundary: City boundary rings.
+            launch_sites: Latitudes and longitudes of known launch sites.
+        """
+        self._site = site
+        self._mask = CityMask(boundary)
+        self._launch = launch_sites
+        self._cache: dict[float, tuple[Sector, np.ndarray]] = {}
+
+    def eligible(self, sector: Sector, tilt: float) -> np.ndarray:
+        """Work out which gates of a sector fit the flight envelope.
+
+        Args:
+            sector: The sector grid.
+            tilt: Nominal elevation angle, degrees.
+
+        Returns:
+            Boolean grid of eligible gates.
+        """
+        site = self._site
+        ranges = config.FIRST_GATE_M[site.site_id] + site.gate_m * (
+            sector.gate_lo + np.arange(sector.lat.shape[1])
+        )
+        bottom = geometry.beam_height_m(ranges, tilt - site.beamwidth_deg / 2.0, site.antenna_msl_m)
+        near = np.zeros(sector.lat.shape, dtype=bool)
+        for lat, lon in zip(*self._launch, strict=True):
+            near |= (
+                geometry.local_distance_m(lat, lon, sector.lat, sector.lon)
+                <= config.MAX_SITE_DISTANCE_M
+            )
+        return sector.in_city & near & (bottom <= config.MAX_ALTITUDE_M)[None, :]
+
+    def get(self, tilt: float, shape: tuple[int, ...]) -> tuple[Sector, np.ndarray] | None:
+        """Return the sector and eligibility mask for a tilt.
+
+        Args:
+            tilt: Nominal elevation angle, degrees.
+            shape: Shape of the sweep grid about to be used.
+
+        Returns:
+            The sector and its eligible-gate mask, or None if the sweep's
+            shape does not match the sector.
+        """
+        if tilt not in self._cache:
+            sector = build_sector(self._site, self._mask, tilt)
+            self._cache[tilt] = (sector, self.eligible(sector, tilt))
+        sector, eligible = self._cache[tilt]
+        return (sector, eligible) if sector.lat.shape == tuple(shape) else None
+
+    def coverage(self, tilt: float) -> dict[str, int]:
+        """Count the gates over the city and how many fit the flight envelope.
+
+        Args:
+            tilt: Nominal elevation angle, degrees.
+
+        Returns:
+            ``{"city_gates", "eligible_gates"}`` for the tilt.
+        """
+        sector = build_sector(self._site, self._mask, tilt)
+        return {
+            "city_gates": int(sector.in_city.sum()),
+            "eligible_gates": int(self.eligible(sector, tilt).sum()),
+        }

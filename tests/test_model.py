@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from droneradar import config, grids, model, tracking
+from droneradar import config, envelope, flights, grids, model, tracking
 
 SQUARE = np.array([[-90.10, 29.90], [-90.00, 29.90], [-90.00, 30.00], [-90.10, 30.00]])
 
@@ -185,7 +185,7 @@ def test_rate_summary_with_no_usable_flights():
 
 
 def _dataset():
-    flights = pd.DataFrame(
+    table = pd.DataFrame(
         {
             "flight_id": ["a", "b"],
             "takeoff": [3600.0, 9000.0],
@@ -194,7 +194,7 @@ def _dataset():
         }
     )
     others = (np.array(["a", "b"]), np.array([3600.0, 9000.0]), np.array([4800.0, 9600.0]))
-    return model.Dataset(flights, {}, others, [SQUARE], np.empty(0))
+    return model.Dataset(table, {}, others, [SQUARE], np.empty(0))
 
 
 def test_dataset_period():
@@ -284,3 +284,73 @@ def test_feature_stream_exposes_its_baseline():
     base, valid = baseline[0], baseline[1]
     assert base == pytest.approx(np.full((4, 5), 3.0))
     assert valid == pytest.approx(np.ones((4, 5)))
+
+
+def test_gate_features_ignore_echoes_faster_than_a_drone():
+    refl = np.full((4, 5), 10.0)
+    velocity = np.full((4, 5), 5.0)
+    velocity[0, 0] = config.MAX_DRONE_SPEED + 3.0
+    velocity[0, 1] = -config.MAX_DRONE_SPEED
+    _, usable = grids.gate_features(_grid(0, refl, velocity), refl, np.ones((4, 5)))
+    assert not usable[0, 0]
+    assert usable[0, 1]
+    assert usable.sum() == 19
+
+
+def test_sector_cache_applies_distance_and_height_bounds():
+    centre = (np.array([29.95]), np.array([-90.05]))
+    cache = grids.SectorCache(config.TMSY, [SQUARE], centre)
+    shape = grids.build_sector(config.TMSY, tracking.CityMask([SQUARE]), 0.3).lat.shape
+    found = cache.get(0.3, shape)
+    assert found is not None
+    sector, eligible = found[0], found[1]
+    assert eligible.any()
+    assert (eligible <= sector.in_city).all()
+    distance = np.hypot(
+        (sector.lat[eligible] - 29.95) * 110_850.0,
+        (sector.lon[eligible] + 90.05) * 111_320.0 * np.cos(np.radians(29.95)),
+    )
+    assert distance.max() <= config.MAX_SITE_DISTANCE_M * 1.01
+    high = cache.coverage(1.0)
+    assert high["city_gates"] > 0
+    assert high["eligible_gates"] == 0  # the 1.0 degree beam is entirely above 400 ft here
+    assert cache.coverage(0.3)["eligible_gates"] == int(eligible.sum())
+    assert cache.get(0.3, (1, 1)) is None
+
+
+def test_sector_cache_without_launch_sites_has_no_eligible_gates():
+    cache = grids.SectorCache(config.TMSY, [SQUARE], (np.empty(0), np.empty(0)))
+    assert cache.coverage(0.3)["eligible_gates"] == 0
+
+
+def test_khdc_low_beam_is_mostly_above_the_ceiling_over_downtown():
+    centre = (np.array([29.95]), np.array([-90.07]))
+    cache = grids.SectorCache(config.KHDC, [SQUARE], centre)
+    assert cache.coverage(0.5)["eligible_gates"] == 0
+    low = cache.coverage(0.3)
+    assert low["eligible_gates"] < 0.5 * low["city_gates"]
+
+
+def test_flight_measures_and_envelope_summary():
+    frame = pd.DataFrame(
+        {
+            "latitude": [29.95] * 3,
+            "longitude": [-90.07] * 3,
+            "total_flight_time": [600.0] * 3,
+            "takeoff_utc": pd.to_datetime(["2026-01-01", "2026-01-02", "2026-01-03"], utc=True),
+        }
+    )
+    log_model = flights.FlightLog(frame)
+    east = 1000.0 / (111_320.0 * np.cos(np.radians(29.95)))
+    path = [np.array([[-90.07, 29.95], [-90.07 + east, 29.95], [-90.07, 29.95]])]
+    measures = envelope.flight_measures(path, 200.0, log_model)
+    assert measures["max_from_launch_m"] == pytest.approx(1000.0, rel=0.01)
+    assert measures["max_from_known_site_m"] == pytest.approx(1000.0, rel=0.01)
+    assert measures["average_speed_m_s"] == pytest.approx(10.0, rel=0.01)
+    assert measures["longest_step_m"] == pytest.approx(1000.0, rel=0.01)
+    record = envelope.summarise(pd.DataFrame([measures, measures]))
+    assert record["flights"] == 2
+    assert record["max_from_launch_m"]["p100"] == pytest.approx(1000.0, rel=0.01)
+    assert record["share_of_flights_within_site_distance"] == 1.0
+    assert record["bounds"]["max_altitude_m"] == pytest.approx(121.92)
+    assert record["bounds"]["max_speed_m_s"] == 20.0

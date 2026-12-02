@@ -1,0 +1,42 @@
+{
+  "flights": 769,
+  "average_speed_m_s": {
+    "p50": 1.1494292444755498,
+    "p95": 6.237517020451984,
+    "p99": 9.499482693588828,
+    "p100": 12.918287062129057
+  },
+  "p99_step_m": {
+    "p50": 8.123290059708358,
+    "p95": 19.950600231067884,
+    "p99": 20.057513751583883,
+    "p100": 20.114997163115223
+  },
+  "max_from_launch_m": {
+    "p50": 354.9738785497696,
+    "p95": 1538.7368889700795,
+    "p99": 2273.244532035888,
+    "p100": 3249.2160078288784
+  },
+  "max_from_known_site_m": {
+    "p50": 332.41175718754334,
+    "p95": 1663.1436308485015,
+    "p99": 6565.35834938823,
+    "p100": 14397.19633079113
+  },
+  "share_of_flights_within_site_distance": 0.9830949284785435,
+  "bounds": {
+    "max_altitude_m": 121.92,
+    "max_speed_m_s": 20.0,
+    "faa_max_speed_m_s": 44.756628,
+    "max_site_distance_m": 3250.0
+  },
+  "generated_utc": "2026-12-02T17:50:22Z",
+  "known_launch_sites": 28,
+  "sources": {
+    "nopd_policy": "NOPD Operations Manual Chapter 43.5, sUAS / Drones, revised 2026-07-01, paragraph 50(d): 400 feet above ground level ceiling. No speed or distance limit stated.",
+    "faa": "14 CFR 107.51: groundspeed at most 87 knots (100 mph); altitude at most 400 feet above ground level, or within 400 feet of a structure and no more than 400 feet above it.",
+    "airframe": "Skydio X10 published specifications: maximum horizontal speed 20 m/s (45 mph).",
+    "logs": "Socrata dataset ay9z-ynxz and the ArcGIS path layer record no altitude and no speed; paths are longitude and latitude only."
+  }
+}
