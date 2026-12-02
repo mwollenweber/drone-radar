@@ -169,7 +169,7 @@ def test_rate_summary_pools_and_tests():
     assert record["flights"] == 2
     assert record["rate_during"] == pytest.approx(0.1)
     assert record["rate_control"] == pytest.approx(0.1)
-    assert record["likelihood_ratio"] == pytest.approx((2.1 / 21) / (4.1 / 41))
+    assert record["likelihood_ratio"] == pytest.approx(1.0)
     low, high = record["likelihood_ratio_ci95"]
     assert low <= high
     assert record["permutation"]["n_pairs"] == 2

@@ -180,6 +180,9 @@ TARGET_ALERTS_PER_HOUR = 1.0
 SCORE_QUANTILES = (0.99, 0.995, 0.998, 0.999, 0.9995, 0.9998, 0.9999, 0.99995, 0.99999)
 SCORE_SAMPLE_FRACTION = 0.1
 AUC_BOOTSTRAP = 500
+# Likelihood ratios are shrunk toward 1 by this many pseudo-hits, shared between
+# the two periods in proportion to how many sweeps each has.
+LR_PRIOR_HITS = 2.0
 # Strengths of the synthetic target used to measure the pipeline's sensitivity.
 SENSITIVITY_DBZ = (-10.0, -5.0, 0.0, 5.0, 10.0, 15.0)
 # Precipitation: detection is suspended this long either side of a wet volume.

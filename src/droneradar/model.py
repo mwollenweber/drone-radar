@@ -203,8 +203,10 @@ def likelihood_ratio(
 ) -> float:
     """Ratio of the hit rate with a drone logged to the rate without.
 
-    Each rate is shrunk toward the pooled rate by one pseudo-sweep, so a zero
-    count gives a finite answer and no hits on either side gives exactly 1.
+    :data:`config.LR_PRIOR_HITS` pseudo-hits are shared between the two
+    periods in proportion to their sweeps, which shrinks the ratio toward 1.
+    A handful of hits therefore cannot produce an extreme ratio, and no hits
+    on either side gives exactly 1.
 
     Args:
         hits_during: Sweeps with a detection while a drone was airborne.
@@ -213,14 +215,13 @@ def likelihood_ratio(
         sweeps_control: Sweeps examined in the control period.
 
     Returns:
-        The likelihood ratio; 1.0 when there is nothing to compare.
+        The likelihood ratio; 1.0 when either period has no sweeps.
     """
     total = sweeps_during + sweeps_control
-    pooled = (hits_during + hits_control) / total if total else 0.0
-    if pooled == 0.0:
+    if sweeps_during <= 0 or sweeps_control <= 0:
         return 1.0
-    during = (hits_during + pooled) / (sweeps_during + 1.0)
-    control = (hits_control + pooled) / (sweeps_control + 1.0)
+    during = (hits_during + config.LR_PRIOR_HITS * sweeps_during / total) / sweeps_during
+    control = (hits_control + config.LR_PRIOR_HITS * sweeps_control / total) / sweeps_control
     return float(during / control)
 
 

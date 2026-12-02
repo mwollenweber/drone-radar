@@ -215,10 +215,14 @@ def test_format_alert_far_from_sites_without_calibration():
 
 def test_likelihood_ratio():
     assert model.likelihood_ratio(10, 100, 10, 100) == pytest.approx(1.0)
-    assert model.likelihood_ratio(0, 86, 0, 132) == 1.0
-    assert model.likelihood_ratio(30, 100, 10, 100) == pytest.approx(30.2 / 10.2)
+    assert model.likelihood_ratio(0, 86, 0, 132) == pytest.approx(1.0)
+    assert model.likelihood_ratio(30, 100, 10, 100) == pytest.approx(31 / 11)
     assert 0.0 < model.likelihood_ratio(0, 10, 5, 50) < 1.0
-    assert np.isfinite(model.likelihood_ratio(3, 10, 0, 50))
+    assert model.likelihood_ratio(0, 0, 3, 50) == 1.0
+    # Two hits against two is shrunk well below the raw ratio of about 4.2.
+    assert 1.0 < model.likelihood_ratio(2, 1253, 2, 5248) < 3.0
+    # One control hit and none airborne is mild evidence, not a ratio near zero.
+    assert 0.3 < model.likelihood_ratio(0, 2024, 1, 4954) < 1.0
 
 
 def test_percent():

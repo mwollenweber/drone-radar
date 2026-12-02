@@ -38,20 +38,36 @@ Outputs land in `results/`: `flights.csv` (one row per flight), `sweeps.csv`
 ```
 
 Polls the public radar bucket every two minutes for new KHDC and TMSY volumes
-and prints an alert for each suspected drone flight over New Orleans (inside
-the NOPD police district boundaries). Each alert gives the suspected location,
-whether it is within 1 km of a spot the public log shows repeated NOPD
-launches from, and a confidence.
+and prints an alert for each suspected drone flight over New Orleans. Each
+alert gives the suspected location, a height range, velocity and direction,
+whether a known NOPD launch site is within 1 km, and a confidence. Alerts are
+also appended to `data/monitor/alerts.csv`. Detection is suspended while there
+is precipitation over the city.
 
-**Read the confidence.** The backtest in [REPORT.md](REPORT.md#live-monitor)
-found that these alerts are no more frequent near logged flights than in the
-surrounding hour, and that the monitor raises dozens of alerts per hour. It
-runs end to end, but it does not yet detect drones.
+A suspected flight must fit the flight envelope: inside the NOPD police
+district boundary, within 3,250 m of a known launch site, low enough for the
+radar beam to reach below 400 ft, and moving no faster than 20 m/s.
+
+**Read the confidence.** The held-out test in
+[REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
+detection on either radar. The monitor raises about 0.6 alerts per hour per
+radar, and almost none of them fall on a logged flight.
 
 Options: `--once` (process what is available and exit), `--interval SECONDS`,
 `--min-confidence P` and `--near-known-only` (filters on what is printed).
-`drone-radar backtest` re-derives the calibration in
-`results/monitor_calibration.json` from the experiment's cached volumes.
+
+### Rebuilding the model
+
+The monitor loads `results/monitor_model.json`. To rebuild it from every
+logged flight (about 56 GB of radar):
+
+```bash
+.venv/bin/drone-radar --data-dir data/full --volume-dir data flights --all-flights
+.venv/bin/drone-radar --data-dir data/full --volume-dir data radar --no-control-days
+.venv/bin/drone-radar --data-dir data/full --volume-dir data envelope
+.venv/bin/drone-radar --data-dir data/full --volume-dir data model
+.venv/bin/drone-radar --data-dir data/full --volume-dir data sensitivity
+```
 
 ## Checks
 
@@ -71,5 +87,8 @@ Options: `--once` (process what is available and exit), `--interval SECONDS`,
   radar equation
 - `src/droneradar/flights.py`, `radar.py`, `extract.py`, `detect.py`,
   `plots.py`, `verify.py`: one module per pipeline step
-- `src/droneradar/monitor.py`, `backtest.py`: the live monitor and its
-  calibration against logged flights
+- `src/droneradar/monitor.py`, `tracking.py`: the live monitor and its
+  cluster tracker
+- `src/droneradar/grids.py`, `model.py`: per-gate features, the trained
+  detector and its held-out test
+- `src/droneradar/envelope.py`: flight bounds measured from the logged paths
