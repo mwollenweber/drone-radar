@@ -1,0 +1,14 @@
+# Radar and flight caches (data is a symlink to data.nosync so iCloud skips it)
+data
+data/
+data.nosync/
+# Virtualenv (same symlink arrangement)
+.venv
+.venv/
+.venv.nosync/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.DS_Store

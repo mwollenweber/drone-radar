@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "droneradar"
+version = "0.1.0"
+description = "Test whether public weather radar shows a signature of logged NOPD drone flights"
+requires-python = ">=3.11"
+dependencies = [
+    "requests",
+    "boto3",
+    "arm-pyart",
+    "numpy",
+    "pandas",
+    "scipy",
+    "pyproj",
+    "matplotlib",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "ruff", "pylint"]
+
+[project.scripts]
+drone-radar = "droneradar.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "D", "UP", "B", "N", "SIM", "PL"]
+ignore = ["PLR2004", "PLR0913"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D103"]
+
+[tool.pylint.main]
+source-roots = ["src"]
+
+[tool.pylint.format]
+max-line-length = 100
+
+[tool.pylint.design]
+max-args = 8
+max-positional-arguments = 8
+max-locals = 30
+max-attributes = 16
+
+[tool.pylint.typecheck]
+generated-members = ["pyart.*"]

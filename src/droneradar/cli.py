@@ -1,0 +1,87 @@
+"""Command line entry point: one subcommand per pipeline step."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+from collections.abc import Callable
+from pathlib import Path
+
+from droneradar import config, detect, extract, flights, plots, radar, verify
+
+log = logging.getLogger(__name__)
+
+
+def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
+    """Map each subcommand to its help text and implementation."""
+    return {
+        "verify": (
+            "check the data-source assumptions and stop if one fails",
+            verify.run,
+        ),
+        "flights": (
+            "fetch the flight log, sample flights, cache their paths",
+            lambda data, results: flights.run(data),
+        ),
+        "radar": (
+            "plan and download radar volumes for every window",
+            lambda data, results: radar.run(data),
+        ),
+        "extract": (
+            "sample gates under each path and screen for precipitation",
+            lambda data, results: extract.run(data),
+        ),
+        "analyze": (
+            "score hits and controls, run the permutation tests, write tables",
+            detect.run,
+        ),
+        "plots": (
+            "draw the report figures from the result tables",
+            plots.run,
+        ),
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the argument parser.
+
+    Returns:
+        Parser with one subcommand per step plus ``all``.
+    """
+    parser = argparse.ArgumentParser(prog="drone-radar", description=__doc__)
+    parser.add_argument("--data-dir", type=Path, default=config.DEFAULT_DATA_DIR)
+    parser.add_argument("--results-dir", type=Path, default=config.DEFAULT_RESULTS_DIR)
+    parser.add_argument("-v", "--verbose", action="store_true", help="log at DEBUG level")
+    sub = parser.add_subparsers(dest="step", required=True)
+    for name, (text, _) in _steps().items():
+        sub.add_parser(name, help=text)
+    sub.add_parser("all", help="run every step in order")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the requested step.
+
+    Args:
+        argv: Arguments to parse; defaults to ``sys.argv[1:]``.
+
+    Returns:
+        Process exit status.
+    """
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+    for noisy in ("botocore", "boto3", "urllib3", "s3transfer", "matplotlib"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    steps = _steps()
+    names = list(steps) if args.step == "all" else [args.step]
+    for name in names:
+        log.info("Step: %s", name)
+        steps[name][1](args.data_dir, args.results_dir)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
