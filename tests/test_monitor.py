@@ -239,3 +239,96 @@ def test_confidence_and_near_known_site():
     )
     assert monitor.near_known_site(here, log_model)
     assert not monitor.near_known_site(away, log_model)
+
+
+def test_estimate_track_recovers_speed_and_heading():
+    times = np.array([0.0, 240.0, 480.0])
+    east = 2.0 * times / (111_320.0 * np.cos(np.radians(LAT)))
+    speed, heading = tracking.estimate_track(times, np.full(3, LAT), LON + east)
+    assert speed == pytest.approx(2.0, rel=0.01)
+    assert heading == pytest.approx(90.0, abs=0.5)
+    south = -3.0 * times / 110_850.0
+    speed, heading = tracking.estimate_track(times, LAT + south, np.full(3, LON))
+    assert speed == pytest.approx(3.0, rel=0.01)
+    assert heading == pytest.approx(180.0, abs=0.5)
+
+
+def test_estimate_track_needs_distinct_times():
+    speed, heading = tracking.estimate_track(
+        np.array([5.0, 5.0]), np.array([LAT, LAT]), np.array([LON, LON])
+    )
+    assert np.isnan(speed)
+    assert np.isnan(heading)
+
+
+def test_cluster_carries_velocity_track_and_tilts():
+    tracker = tracking.Tracker()
+    _quiet_history(tracker)
+    step = 0.002  # about 222 m north every 4 minutes: 0.92 m/s
+    tracker.add(_sweep(30, [(LAT, LON)]))
+    tracker.add(_sweep(34, [(LAT + step, LON)]))
+    cluster = tracker.add(_sweep(38, [(LAT + 2 * step, LON)]))[0]
+    assert cluster.radial_velocity == pytest.approx(-4.0)
+    assert cluster.track_speed == pytest.approx(0.92, abs=0.02)
+    assert cluster.track_heading == pytest.approx(0.0, abs=0.5)
+    assert cluster.tilts == (0.3,)
+
+
+def test_beam_band_spans_lowest_bottom_to_highest_top():
+    one = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0, tilts=(0.3,))
+    two = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0, tilts=(0.3, 1.0))
+    low, high = monitor.beam_band(one, "TMSY")
+    assert 60 < low < 140
+    assert 300 < high < 420
+    low_two, high_two = monitor.beam_band(two, "TMSY")
+    assert low_two == pytest.approx(low)
+    assert high_two > high + 300
+    khdc_low, _ = monitor.beam_band(one, "KHDC")
+    assert khdc_low > low
+
+
+def test_describe_velocity_and_direction():
+    moving = tracking.Cluster(
+        0.0, LAT, LON, 3, 4, 8.0, 4.0, radial_velocity=-3.5, track_speed=2.0, track_heading=135.0
+    )
+    still = tracking.Cluster(
+        0.0, LAT, LON, 3, 4, 8.0, 4.0, radial_velocity=2.0, track_speed=0.1, track_heading=20.0
+    )
+    unknown = tracking.Cluster(0.0, LAT, LON, 3, 4, 8.0, 4.0)
+    assert "3.5 m/s toward the radar" in monitor.describe_velocity(moving)
+    assert "apparent ground speed 2.0 m/s" in monitor.describe_velocity(moving)
+    assert "away from the radar" in monitor.describe_velocity(still)
+    assert monitor.describe_direction(moving) == "heading 135 degrees (SE), from how the hits moved"
+    assert "no movement resolved" in monitor.describe_direction(still)
+    assert monitor.describe_direction(unknown) == "not estimated"
+    assert "ground speed not estimated" in monitor.describe_velocity(unknown)
+
+
+def test_alert_text_and_record_include_height_velocity_direction():
+    cluster = tracking.Cluster(
+        1_796_000_000.0,
+        LAT,
+        LON,
+        3,
+        5,
+        9.5,
+        4.2,
+        radial_velocity=-4.2,
+        track_speed=1.5,
+        track_heading=270.0,
+        tilts=(0.3, 1.0),
+    )
+    calibration = {"TMSY": {"likelihood_ratio": 1.0, "likelihood_ratio_ci95": [0.5, 2.0]}}
+    text = monitor.format_alert(cluster, "TMSY", _log(), calibration)
+    assert "Height:      between about" in text
+    assert "0.3 and 1.0 degree tilts" in text
+    assert "Velocity:    radial 4.2 m/s toward the radar" in text
+    assert "Direction:   heading 270 degrees (W)" in text
+    record = monitor.alert_record(cluster, "TMSY", _log(), calibration)
+    assert record["radar"] == "TMSY"
+    assert record["heading_deg"] == 270.0
+    assert record["ground_speed_m_s"] == 1.5
+    assert record["radial_velocity_m_s"] == -4.2
+    assert record["height_low_m"] < record["height_high_m"]
+    assert record["near_known_site"]
+    assert 0.0 < record["confidence"] < 1.0

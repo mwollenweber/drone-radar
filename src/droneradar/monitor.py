@@ -9,6 +9,7 @@ grounded in the model's held-out test, not in the alert's own appearance.
 
 from __future__ import annotations
 
+import csv
 import json
 import logging
 import os
@@ -206,6 +207,127 @@ def load_calibration(results_dir: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8")).get("radars", {})
 
 
+_COMPASS = ("N", "NE", "E", "SE", "S", "SW", "W", "NW")
+
+
+def beam_band(cluster: Cluster, site_id: str) -> tuple[float, float]:
+    """Height band the radar beam sampled at a cluster's location.
+
+    The radar cannot place a target within its beam, so the band between the
+    bottom of the lowest contributing tilt and the top of the highest is the
+    most that can be said about height.
+
+    Args:
+        cluster: The suspected flight.
+        site_id: Radar that produced it.
+
+    Returns:
+        Lowest and highest height above mean sea level, metres.
+    """
+    site = config.RADARS[site_id]
+    _, ground = geometry.azimuth_range(site.latitude, site.longitude, cluster.lat, cluster.lon)
+    half = site.beamwidth_deg / 2.0
+    tilts = cluster.tilts or (site.lowest_tilt_deg,)
+    edges = []
+    for tilt, offset in ((min(tilts), -half), (max(tilts), half)):
+        slant = geometry.slant_range_m(ground, tilt, site.antenna_msl_m)
+        edges.append(float(geometry.beam_height_m(slant, tilt + offset, site.antenna_msl_m)[0]))
+    return max(edges[0], 0.0), edges[1]
+
+
+def describe_height(cluster: Cluster, site_id: str) -> str:
+    """Say what the radar can tell about a cluster's height.
+
+    Args:
+        cluster: The suspected flight.
+        site_id: Radar that produced it.
+
+    Returns:
+        The beam's height band at that range and the tilts it comes from.
+    """
+    low, high = beam_band(cluster, site_id)
+    tilts = cluster.tilts or (config.RADARS[site_id].lowest_tilt_deg,)
+    angles = " and ".join(f"{tilt:.1f}" for tilt in tilts)
+    return (
+        f"between about {low:.0f} and {high:.0f} m above sea level "
+        f"(beam of the {angles} degree tilt{'s' if len(tilts) > 1 else ''} at this range; "
+        "not resolved further)"
+    )
+
+
+def describe_velocity(cluster: Cluster) -> str:
+    """Say what the radar measured about a cluster's speed.
+
+    Args:
+        cluster: The suspected flight.
+
+    Returns:
+        The Doppler radial velocity and the apparent ground speed, if any.
+    """
+    toward = "toward" if cluster.radial_velocity < 0 else "away from"
+    radial = (
+        f"radial {abs(cluster.radial_velocity):.1f} m/s {toward} the radar "
+        f"(mean of hits; mean radial speed {cluster.mean_speed:.1f} m/s)"
+    )
+    if np.isnan(cluster.track_speed):
+        return f"{radial}; ground speed not estimated"
+    return f"{radial}; apparent ground speed {cluster.track_speed:.1f} m/s"
+
+
+def describe_direction(cluster: Cluster) -> str:
+    """Say which way a cluster's hits moved between sweeps.
+
+    Args:
+        cluster: The suspected flight.
+
+    Returns:
+        A heading with a compass point, or a statement that the hits did not
+        move by more than the radar can resolve.
+    """
+    if np.isnan(cluster.track_heading):
+        return "not estimated"
+    if cluster.track_speed < config.TRACK_MIN_SPEED:
+        return "no movement resolved (hits stayed within about one gate)"
+    point = _COMPASS[int((cluster.track_heading + 22.5) // 45) % 8]
+    return f"heading {cluster.track_heading:.0f} degrees ({point}), from how the hits moved"
+
+
+def alert_record(
+    cluster: Cluster, site_id: str, log_model: FlightLog, calibration: dict[str, Any]
+) -> dict[str, Any]:
+    """Flatten one alert into a row for the alert log.
+
+    Args:
+        cluster: The suspected flight.
+        site_id: Radar that produced it.
+        log_model: Flight log summary.
+        calibration: Output of :func:`load_calibration`.
+
+    Returns:
+        Time, radar, location, height band, velocities, heading, echo
+        strength, known-site proximity and confidence.
+    """
+    low, high = beam_band(cluster, site_id)
+    nearest = log_model.nearest_site(cluster.lat, cluster.lon)
+    return {
+        "time_utc": iso_utc(datetime.fromtimestamp(cluster.time, UTC)),
+        "radar": site_id,
+        "latitude": round(cluster.lat, 5),
+        "longitude": round(cluster.lon, 5),
+        "height_low_m": round(low),
+        "height_high_m": round(high),
+        "radial_velocity_m_s": round(cluster.radial_velocity, 2),
+        "ground_speed_m_s": round(cluster.track_speed, 2),
+        "heading_deg": round(cluster.track_heading, 1),
+        "peak_dbz": round(cluster.peak_dbz, 1),
+        "sweeps_hit": cluster.sweeps_hit,
+        "sweeps_seen": cluster.sweeps_seen,
+        "near_known_site": near_known_site(cluster, log_model),
+        "known_site_distance_m": round(nearest[1]) if nearest else "",
+        "confidence": round(confidence(cluster, site_id, log_model, calibration), 6),
+    }
+
+
 def format_alert(
     cluster: Cluster, site_id: str, log_model: FlightLog, calibration: dict[str, Any]
 ) -> str:
@@ -218,8 +340,9 @@ def format_alert(
         calibration: Output of :func:`load_calibration`.
 
     Returns:
-        A multi-line alert giving the suspected location, whether it is near a
-        known NOPD launch site, and the confidence with its basis.
+        A multi-line alert giving the suspected location, height band,
+        velocity and direction, whether it is near a known NOPD launch site,
+        and the confidence with its basis.
     """
     record = calibration.get(site_id)
     prior = log_model.base_rate(cluster.lat, cluster.lon)
@@ -252,8 +375,10 @@ def format_alert(
             f"Doppler sweeps in the last {config.CLUSTER_WINDOW_MIN:.0f} min",
             f"Location:    {cluster.lat:.5f}, {cluster.lon:.5f} "
             f"(within about {config.CLUSTER_RADIUS_M:.0f} m)",
-            f"Echo:        peak {cluster.peak_dbz:.1f} dBZ, "
-            f"mean radial speed {cluster.mean_speed:.1f} m/s",
+            f"Echo:        peak {cluster.peak_dbz:.1f} dBZ",
+            f"Height:      {describe_height(cluster, site_id)}",
+            f"Velocity:    {describe_velocity(cluster)}",
+            f"Direction:   {describe_direction(cluster)}",
             f"NOPD site:   {where}",
             f"Confidence:  {percent(chance)} ({confidence_label(chance)}); "
             f"base rate {percent(prior)} x {basis}",
@@ -451,7 +576,19 @@ class Monitor:
                     continue
                 self.alerts += 1
                 emit(format_alert(cluster, site_id, self.flight_log, self.calibration))
+                self._log_alert(alert_record(cluster, site_id, self.flight_log, self.calibration))
         log.info("%s: %d Doppler sweeps processed", dest.name, len(grids))
+
+    def _log_alert(self, record: dict[str, Any]) -> None:
+        """Append one alert to the alert log, writing the header on first use."""
+        path = self.data_dir / "monitor" / config.ALERT_LOG_FILE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fresh = not path.exists()
+        with path.open("a", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=list(record))
+            if fresh:
+                writer.writeheader()
+            writer.writerow(record)
 
     def _prune(self, site_id: str, now: datetime) -> None:
         """Delete this monitor's own cached volumes once they are no longer needed."""

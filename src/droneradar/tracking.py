@@ -137,6 +137,13 @@ class Cluster:
         sweeps_seen: Recent sweeps examined.
         peak_dbz: Strongest supporting hit, dBZ.
         mean_speed: Mean absolute radial velocity of the supporting hits, m/s.
+        radial_velocity: Mean signed radial velocity of the supporting hits,
+            m/s; negative is toward the radar, positive is away.
+        track_speed: Apparent ground speed from how the hits moved between
+            sweeps, m/s; NaN if it cannot be estimated.
+        track_heading: Direction of that movement, degrees clockwise from
+            north; NaN if it cannot be estimated.
+        tilts: Elevation angles, in degrees, of the sweeps that contributed.
     """
 
     time: float
@@ -146,6 +153,10 @@ class Cluster:
     sweeps_seen: int
     peak_dbz: float
     mean_speed: float
+    radial_velocity: float = 0.0
+    track_speed: float = float("nan")
+    track_heading: float = float("nan")
+    tilts: tuple[float, ...] = ()
 
 
 class Tracker:
@@ -249,9 +260,43 @@ def _near_any(sweep: SweepHits, past: SweepHits) -> NDArray[np.bool_]:
     return (np.hypot(north, east) <= config.CLUSTER_RADIUS_M).any(axis=1)
 
 
+def estimate_track(
+    times: NDArray[np.float64], lats: NDArray[np.float64], lons: NDArray[np.float64]
+) -> tuple[float, float]:
+    """Estimate apparent ground speed and heading from positions over time.
+
+    A straight line is fitted to the north and east positions against time.
+    Positions are gate centres, so the estimate is coarse: over a 12 minute
+    window one gate of movement is a fraction of a metre per second.
+
+    Args:
+        times: Time of each position, seconds.
+        lats: Latitudes, degrees north.
+        lons: Longitudes, degrees east.
+
+    Returns:
+        Speed in m/s and heading in degrees clockwise from north. Both are
+        NaN with fewer than two distinct times.
+    """
+    elapsed = np.asarray(times, dtype=float) - np.mean(times)
+    spread = float(elapsed @ elapsed)
+    if len(elapsed) < 2 or spread <= 0.0:
+        return float("nan"), float("nan")
+    north = (np.asarray(lats, dtype=float) - np.mean(lats)) * 110_850.0
+    east = (
+        (np.asarray(lons, dtype=float) - np.mean(lons))
+        * 111_320.0
+        * np.cos(np.radians(np.mean(lats)))
+    )
+    v_north = float(elapsed @ north) / spread
+    v_east = float(elapsed @ east) / spread
+    return float(np.hypot(v_north, v_east)), float(np.degrees(np.arctan2(v_east, v_north)) % 360.0)
+
+
 def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: int) -> Cluster:
     """Describe the cluster around one seed hit from its supporting hits."""
-    lats, lons, dbz, speed = [], [], [], []
+    lats, lons, dbz, velocity, tilts = [], [], [], [], set()
+    centres = []
     for past in recent:
         if past.lat.size == 0:
             continue
@@ -259,10 +304,17 @@ def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: in
             geometry.local_distance_m(sweep.lat[seed], sweep.lon[seed], past.lat, past.lon)
             <= config.CLUSTER_RADIUS_M
         )
+        if not near.any():
+            continue
         lats.append(past.lat[near])
         lons.append(past.lon[near])
         dbz.append(past.dbz[near])
-        speed.append(np.abs(past.velocity[near]))
+        velocity.append(past.velocity[near])
+        tilts.add(round(past.elevation, 1))
+        centres.append((past.time, past.lat[near].mean(), past.lon[near].mean()))
+    track = np.array(centres)
+    speed, heading = estimate_track(track[:, 0], track[:, 1], track[:, 2])
+    radial = np.concatenate(velocity)
     return Cluster(
         time=sweep.time,
         lat=float(np.concatenate(lats).mean()),
@@ -270,5 +322,9 @@ def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: in
         sweeps_hit=support,
         sweeps_seen=len(recent),
         peak_dbz=float(np.concatenate(dbz).max()),
-        mean_speed=float(np.concatenate(speed).mean()),
+        mean_speed=float(np.abs(radial).mean()),
+        radial_velocity=float(radial.mean()),
+        track_speed=speed,
+        track_heading=heading,
+        tilts=tuple(sorted(tilts)),
     )

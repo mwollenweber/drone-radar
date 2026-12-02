@@ -145,6 +145,10 @@ ALERT_MAX_AGE_MIN = 30.0
 MONITOR_PRIME_MIN = 60.0
 MONITOR_RETAIN_MIN = 180.0
 MONITOR_INTERVAL_S = 120.0
+# Below this apparent ground speed the hits are reported as not having moved:
+# one 150 m gate over a 12 minute window is about 0.2 m/s.
+TRACK_MIN_SPEED = 0.5
+ALERT_LOG_FILE = "alerts.csv"
 # Backtest: a cluster counts as "at the flight" within this distance of its path.
 BACKTEST_MATCH_M = 750.0
 BACKTEST_BOOTSTRAP = 2000
