@@ -74,6 +74,17 @@ def build_parser() -> argparse.ArgumentParser:
     watch.add_argument(
         "--once", action="store_true", help="process what is available now, then exit"
     )
+    watch.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.0,
+        help="print only alerts at or above this probability (0 to 1)",
+    )
+    watch.add_argument(
+        "--near-known-only",
+        action="store_true",
+        help="print only alerts within 1 km of a known NOPD launch site",
+    )
     return parser
 
 
@@ -94,7 +105,14 @@ def main(argv: list[str] | None = None) -> int:
     for noisy in ("botocore", "boto3", "urllib3", "s3transfer", "matplotlib"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     if args.step == "monitor":
-        monitor.run(args.data_dir, args.results_dir, args.interval, args.once)
+        monitor.run(
+            args.data_dir,
+            args.results_dir,
+            interval_s=args.interval,
+            once=args.once,
+            min_confidence=args.min_confidence,
+            near_only=args.near_known_only,
+        )
         return 0
     steps = _steps()
     names = list(EXPERIMENT_STEPS) if args.step == "all" else [args.step]

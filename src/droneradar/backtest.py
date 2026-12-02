@@ -22,7 +22,7 @@ import requests
 
 from droneradar import config, geometry
 from droneradar.detect import paired_permutation
-from droneradar.flights import load_frame, load_paths, logged_intervals
+from droneradar.flights import load_frame, load_paths, logged_epochs
 from droneradar.monitor import CALIBRATION_FILE, SweepHits, Tracker, load_boundary, scan_volume
 from droneradar.radar import FLIGHT_WINDOW
 from droneradar.timeutil import iso_utc
@@ -77,10 +77,8 @@ def bootstrap_ratio(table: pd.DataFrame) -> tuple[float, float]:
 
 def replay_flight(
     sweeps: list[SweepHits],
-    path_lat: np.ndarray,
-    path_lon: np.ndarray,
-    takeoff: float,
-    landing: float,
+    path: tuple[np.ndarray, np.ndarray],
+    airborne: tuple[float, float],
     others: pd.DataFrame,
 ) -> dict[str, float]:
     """Replay one flight's radar window through a fresh tracker.
@@ -92,16 +90,16 @@ def replay_flight(
 
     Args:
         sweeps: Every Doppler sweep in the window, in time order.
-        path_lat: Latitudes of the densified flight path.
-        path_lon: Longitudes of the densified flight path.
-        takeoff: Takeoff time, Unix seconds.
-        landing: Landing time, Unix seconds.
+        path: Latitudes and longitudes of the densified flight path.
+        airborne: Takeoff and landing times, Unix seconds.
         others: Other logged flights' ``start`` and ``end``, Unix seconds.
 
     Returns:
         Armed sweep counts and sweeps with a cluster at the path for each
         period, plus city-wide alert counts and armed minutes.
     """
+    path_lat, path_lon = path
+    takeoff, landing = airborne
     tracker = Tracker()
     window = config.CLUSTER_WINDOW_MIN * 60.0
     margin = config.CONTROL_MINUTES * 60.0
@@ -175,6 +173,37 @@ def summarise(table: pd.DataFrame) -> dict[str, Any]:
     }
 
 
+def scan_all(
+    plan: pd.DataFrame, data_dir: Path, boundary: list[np.ndarray]
+) -> dict[str, list[SweepHits]]:
+    """Scan every planned volume once, in parallel.
+
+    Args:
+        plan: Download plan rows to scan.
+        data_dir: Cache directory the plan's paths are relative to.
+        boundary: City boundary rings.
+
+    Returns:
+        Local path mapped to that volume's per-sweep hits.
+    """
+    unique = plan.drop_duplicates("local_path")
+    log.info("Scanning %d volumes", len(unique))
+    scanned: dict[str, list[SweepHits]] = {}
+    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
+        jobs = pool.map(
+            scan_volume,
+            [str(data_dir / local) for local in unique["local_path"]],
+            unique["site"],
+            [boundary] * len(unique),
+            chunksize=4,
+        )
+        for local, (_, sweeps, error) in zip(unique["local_path"], jobs, strict=True):
+            if error:
+                log.warning("Could not read %s: %s", local, error)
+            scanned[local] = sweeps
+    return scanned
+
+
 def run(data_dir: Path, results_dir: Path) -> None:
     """Replay every dry sampled flight and write the monitor's calibration.
 
@@ -191,31 +220,11 @@ def run(data_dir: Path, results_dir: Path) -> None:
     paths = load_paths(data_dir)
     plan = pd.read_csv(data_dir / "radar" / "plan.csv")
     plan = plan[(plan["window_id"] == FLIGHT_WINDOW) & plan["flight_id"].isin(dry)]
-    intervals = logged_intervals(
-        load_frame(flights_dir / "socrata.csv"), load_frame(flights_dir / "arcgis_index.csv")
-    )
-    epoch = intervals.assign(
-        start=intervals["start"].map(pd.Timestamp.timestamp),
-        end=intervals["end"].map(pd.Timestamp.timestamp),
-    )
+    epoch = logged_epochs(flights_dir)
     with requests.Session() as session:
         boundary = load_boundary(data_dir, session)
 
-    unique = plan.drop_duplicates("local_path")
-    log.info("Scanning %d volumes", len(unique))
-    scanned: dict[str, list[SweepHits]] = {}
-    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
-        jobs = pool.map(
-            scan_volume,
-            [str(data_dir / local) for local in unique["local_path"]],
-            unique["site"],
-            [boundary] * len(unique),
-            chunksize=4,
-        )
-        for local, (_, sweeps, error) in zip(unique["local_path"], jobs, strict=True):
-            if error:
-                log.warning("Could not read %s: %s", local, error)
-            scanned[local] = sweeps
+    scanned = scan_all(plan, data_dir, boundary)
 
     rows = []
     for flight in sample.itertuples():
@@ -232,10 +241,8 @@ def run(data_dir: Path, results_dir: Path) -> None:
             )
             row = replay_flight(
                 sweeps,
-                path_lat,
-                path_lon,
-                flight.takeoff_utc.timestamp(),
-                flight.landing_utc.timestamp(),
+                (path_lat, path_lon),
+                (flight.takeoff_utc.timestamp(), flight.landing_utc.timestamp()),
                 others,
             )
             rows.append(

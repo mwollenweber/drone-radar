@@ -29,13 +29,13 @@ from numpy.typing import NDArray
 
 from droneradar import config, flights, geometry, radar
 from droneradar.detect import hit_cells
+from droneradar.geometry import FloatArray
 from droneradar.timeutil import iso_utc, nexrad_key_time
 
 os.environ.setdefault("PYART_QUIET", "1")
 
 log = logging.getLogger(__name__)
 
-FloatArray = NDArray[np.float64]
 _SECTOR_MARGIN_DEG = 1.5
 _SECTOR_MARGIN_GATES = 3
 CALIBRATION_FILE = "monitor_calibration.json"
@@ -316,11 +316,8 @@ class Tracker:
         recent, before = self._split(sweep.time)
         if len(before) < config.CLUSTER_MIN_QUIET_SWEEPS or sweep.lat.size == 0:
             return []
-        support = np.zeros(sweep.lat.size, dtype=int)
-        quiet_hits = np.zeros(sweep.lat.size, dtype=int)
-        for tally, group in ((support, recent), (quiet_hits, before)):
-            for past in group:
-                tally += _near_any(sweep, past)
+        support = sum((_near_any(sweep, past) for past in recent), np.zeros(sweep.lat.size, int))
+        quiet_hits = sum((_near_any(sweep, past) for past in before), np.zeros(sweep.lat.size, int))
         eligible = (support >= config.CLUSTER_MIN_SWEEPS) & (
             quiet_hits <= config.CLUSTER_MAX_QUIET_HITS
         )
@@ -507,6 +504,57 @@ def confidence_label(probability: float) -> str:
     return "high"
 
 
+def percent(probability: float) -> str:
+    """Format a probability so that very small values stay readable.
+
+    Args:
+        probability: Value between 0 and 1.
+
+    Returns:
+        ``"<0.01%"`` below one in ten thousand, two decimals below 10%, and a
+        whole percentage otherwise.
+    """
+    if probability < 1e-4:
+        return "<0.01%"
+    return f"{probability:.2%}" if probability < 0.1 else f"{probability:.0%}"
+
+
+def confidence(
+    cluster: Cluster, site_id: str, log_model: FlightLog, calibration: dict[str, Any]
+) -> float:
+    """Estimate the probability that a cluster is a logged-style NOPD flight.
+
+    The base rate of logged flights launched near the spot is updated with
+    the radar's backtest likelihood ratio (1 if there is no calibration).
+
+    Args:
+        cluster: The suspected flight.
+        site_id: Radar that produced it.
+        log_model: Flight log summary.
+        calibration: Output of :func:`load_calibration`.
+
+    Returns:
+        A probability between 0 and 1.
+    """
+    record = calibration.get(site_id)
+    ratio = float(record["likelihood_ratio"]) if record else 1.0
+    return posterior(log_model.base_rate(cluster.lat, cluster.lon), ratio)
+
+
+def near_known_site(cluster: Cluster, log_model: FlightLog) -> bool:
+    """Report whether a cluster is close to a known NOPD launch site.
+
+    Args:
+        cluster: The suspected flight.
+        log_model: Flight log summary.
+
+    Returns:
+        True if a known site lies within :data:`config.KNOWN_SITE_NEAR_M`.
+    """
+    nearest = log_model.nearest_site(cluster.lat, cluster.lon)
+    return nearest is not None and nearest[1] <= config.KNOWN_SITE_NEAR_M
+
+
 def load_calibration(results_dir: Path) -> dict[str, Any]:
     """Read the backtest calibration, if the backtest has been run.
 
@@ -540,7 +588,7 @@ def format_alert(
     record = calibration.get(site_id)
     prior = log_model.base_rate(cluster.lat, cluster.lon)
     ratio = float(record["likelihood_ratio"]) if record else 1.0
-    chance = posterior(prior, ratio)
+    chance = confidence(cluster, site_id, log_model, calibration)
     if record:
         low, high = record["likelihood_ratio_ci95"]
         basis = f"backtest likelihood ratio {ratio:.2f} (95% CI {low:.2f} to {high:.2f}"
@@ -571,8 +619,8 @@ def format_alert(
             f"Echo:        peak {cluster.peak_dbz:.1f} dBZ, "
             f"mean radial speed {cluster.mean_speed:.1f} m/s",
             f"NOPD site:   {where}",
-            f"Confidence:  {chance:.1%} ({confidence_label(chance)}); "
-            f"base rate {prior:.2%} x {basis}",
+            f"Confidence:  {percent(chance)} ({confidence_label(chance)}); "
+            f"base rate {percent(prior)} x {basis}",
         ]
     )
 
@@ -628,6 +676,9 @@ class Monitor:
         self.trackers = {site_id: Tracker() for site_id in config.RADARS}
         self.seen: set[str] = set()
         self.alerts = 0
+        self.suppressed = 0
+        self.min_confidence = 0.0
+        self.near_only = False
 
     def poll(self, now: datetime) -> None:
         """Process every volume that has appeared since the last poll.
@@ -638,7 +689,7 @@ class Monitor:
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
         for site_id in config.RADARS:
             records = []
-            for day in {since.date(), now.date()}:
+            for day in sorted({since.date(), now.date()}):
                 moment = datetime(day.year, day.month, day.day, tzinfo=UTC)
                 records.extend(radar.list_day_live(self.client, site_id, moment))
             fresh = [
@@ -650,6 +701,30 @@ class Monitor:
                 self.seen.add(record["key"])
                 self._process(site_id, record, now)
             self._prune(site_id, now)
+
+    def watch(self, interval_s: float, once: bool) -> None:
+        """Poll until interrupted, printing alerts as they arise.
+
+        Args:
+            interval_s: Seconds between polls.
+            once: Process what is available now and return.
+        """
+        log.info(
+            "Monitoring %s over %d boundary polygons; %d known NOPD launch sites; calibration: %s",
+            "/".join(config.RADARS),
+            len(self.boundary),
+            len(self.flight_log.sites),
+            "loaded" if self.calibration else "none (run `drone-radar backtest`)",
+        )
+        try:
+            while True:
+                self.poll(datetime.now(UTC))
+                if once:
+                    break
+                time.sleep(interval_s)
+        except KeyboardInterrupt:
+            log.info("Stopped")
+        log.info("Alerts printed: %d (suppressed by filters: %d)", self.alerts, self.suppressed)
 
     def _process(self, site_id: str, record: dict[str, Any], now: datetime) -> None:
         """Download one volume, scan it and print any new alerts."""
@@ -663,9 +738,16 @@ class Monitor:
         oldest = now.timestamp() - config.ALERT_MAX_AGE_MIN * 60.0
         for sweep in sweeps:
             for cluster in tracker.new_alerts(tracker.add(sweep)):
-                if cluster.time >= oldest:
-                    self.alerts += 1
-                    emit(format_alert(cluster, site_id, self.flight_log, self.calibration))
+                if cluster.time < oldest:
+                    continue
+                chance = confidence(cluster, site_id, self.flight_log, self.calibration)
+                if chance < self.min_confidence or (
+                    self.near_only and not near_known_site(cluster, self.flight_log)
+                ):
+                    self.suppressed += 1
+                    continue
+                self.alerts += 1
+                emit(format_alert(cluster, site_id, self.flight_log, self.calibration))
         log.info(
             "%s: %d Doppler sweeps, %d hit gates over the city",
             dest.name,
@@ -684,7 +766,15 @@ class Monitor:
                 continue
 
 
-def run(data_dir: Path, results_dir: Path, interval_s: float, once: bool) -> None:
+def run(
+    data_dir: Path,
+    results_dir: Path,
+    *,
+    interval_s: float = config.MONITOR_INTERVAL_S,
+    once: bool = False,
+    min_confidence: float = 0.0,
+    near_only: bool = False,
+) -> None:
     """Watch the radar bucket and print an alert for each suspected flight.
 
     Args:
@@ -692,21 +782,10 @@ def run(data_dir: Path, results_dir: Path, interval_s: float, once: bool) -> Non
         results_dir: Directory holding the backtest calibration.
         interval_s: Seconds between polls.
         once: Process what is available now and return.
+        min_confidence: Print only alerts at or above this probability.
+        near_only: Print only alerts near a known NOPD launch site.
     """
-    monitor = Monitor(data_dir, results_dir)
-    log.info(
-        "Monitoring %s over %d boundary polygons; %d known NOPD launch sites; calibration: %s",
-        "/".join(config.RADARS),
-        len(monitor.boundary),
-        len(monitor.flight_log.sites),
-        "loaded" if monitor.calibration else "none (run `drone-radar backtest`)",
-    )
-    try:
-        while True:
-            monitor.poll(datetime.now(UTC))
-            if once:
-                break
-            time.sleep(interval_s)
-    except KeyboardInterrupt:
-        log.info("Stopped")
-    log.info("Alerts printed: %d", monitor.alerts)
+    watcher = Monitor(data_dir, results_dir)
+    watcher.min_confidence = min_confidence
+    watcher.near_only = near_only
+    watcher.watch(interval_s, once)

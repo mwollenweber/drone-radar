@@ -331,3 +331,22 @@ def logged_intervals(socrata: pd.DataFrame, arcgis: pd.DataFrame) -> pd.DataFram
     both = pd.concat([from_arc, from_soc], ignore_index=True).dropna(subset=["start"])
     both["end"] = both["end"].fillna(both["start"])
     return both
+
+
+def logged_epochs(flights_dir: Path) -> pd.DataFrame:
+    """Load every logged flight interval from the cache as Unix seconds.
+
+    Args:
+        flights_dir: Directory holding ``socrata.csv`` and ``arcgis_index.csv``.
+
+    Returns:
+        Columns ``flight_id``, ``start`` and ``end``, the last two in seconds
+        since the Unix epoch.
+    """
+    intervals = logged_intervals(
+        load_frame(flights_dir / "socrata.csv"), load_frame(flights_dir / "arcgis_index.csv")
+    )
+    return intervals.assign(
+        start=intervals["start"].map(pd.Timestamp.timestamp),
+        end=intervals["end"].map(pd.Timestamp.timestamp),
+    )

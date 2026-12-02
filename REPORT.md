@@ -267,7 +267,72 @@ These are interpretations. None was tested directly.
 - `data` and `.venv` are symlinks to `data.nosync` and `.venv.nosync`, so
   that iCloud Drive does not upload 10 GB of radar files.
 
+## Live monitor
+
+`drone-radar monitor` watches new KHDC and TMSY volumes and prints an alert
+for each suspected flight over New Orleans. Added 2026-12-02 after the
+experiment above; its parameters were committed (`340ad46`) before its
+backtest was run and have not been changed since.
+
+### How it decides
+
+1. Every gate inside the eight NOPD police district polygons (from
+   data.nola.gov) on Doppler sweeps of the lowest two tilts is tested with the
+   experiment's strict criterion, without the path-alignment test since there
+   is no path.
+2. A suspected flight is a new, persistent cluster: hits on at least 3 sweeps
+   within 12 minutes and 500 m of each other, at a spot with at most 1 hit
+   sweep in the 30 minutes before that. One alert per spot per 30 minutes.
+3. The alert notes whether the cluster is within 1 km of a known NOPD launch
+   site, meaning a 100 m cell the Socrata log shows at least 3 launches from
+   (28 such sites).
+4. Confidence is the share of the log's span with a logged flight launched
+   within 1 km of the spot, multiplied through by the radar's backtest
+   likelihood ratio.
+
+### Confirmed: backtest against logged flights
+
+The cluster logic was replayed over the cached volumes for the 27 dry sampled
+flights. A cluster counts as "at the flight" within 750 m of the logged path.
+
+| Radar | Flights | Sweeps with a cluster at the path, drone airborne | Same, hour before/after | Likelihood ratio (95% CI) | Permutation p (two-sided) |
+|-------|--------:|--------------------------------------------------:|------------------------:|--------------------------:|--------------------------:|
+| KHDC | 21 | 2.2% (4 of 180) | 4.4% (15 of 343) | 0.55 (0.15 to 1.62) | 0.31 |
+| TMSY | 19 | 3.0% (6 of 198) | 3.8% (14 of 373) | 0.84 (0.16 to 4.12) | 0.71 |
+
+- A cluster appeared at the path during 4 of 21 KHDC flights and 4 of 19 TMSY
+  flights, against 7 and 5 flights in the control hour.
+- City-wide, the replay raised 52 alerts per hour on KHDC and 77 per hour on
+  TMSY.
+- A live run at 2026-12-02T16:41Z processed the previous hour of volumes and
+  printed 28 alerts. The highest confidence was 0.21%, and 4 were near a known
+  launch site.
+
+### Inference
+
+- **The monitor does not detect drones.** Both likelihood ratios are below 1
+  with intervals that span 1, so an alert carries no information about whether
+  a drone is present. Because the base rate of a logged flight near any one
+  spot is a fraction of a percent, every alert comes out "very low".
+- **Proximity to a known site is a prior, not evidence.** It raises the base
+  rate; it says nothing about what the radar saw.
+- The alert volume is what the experiment's 29% to 40% per-sweep false-alarm
+  rate predicts once it is applied to every gate over the city.
+
+### Not verified
+
+- Whether any cluster rule would do better. Only this one, fixed in advance,
+  was tried.
+- Behaviour in rain. The monitor has no precipitation screen.
+- How promptly volumes reach the bucket, and so how far behind real time the
+  alerts run.
+- Flights outside the public log. The backtest can only score against logged
+  flights, and the control hour may contain unlogged ones.
+
 ## Files
+
+- `results/monitor_backtest.csv`, `results/monitor_calibration.json`: the
+  monitor's per-flight replay results and the calibration it loads.
 
 - `results/flights.csv`: one row per sampled flight, with geometry, expected
   dBZ, sweep counts, hit counts and rates per radar and period.
