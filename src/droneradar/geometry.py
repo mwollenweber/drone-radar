@@ -171,6 +171,48 @@ def azimuth_range(
     return np.asarray(forward) % 360.0, np.asarray(distance)
 
 
+def gate_positions(
+    site_lat: float, site_lon: float, azimuths_deg: ArrayLike, grounds_m: ArrayLike
+) -> tuple[FloatArray, FloatArray]:
+    """Latitude and longitude of every (radial, gate) cell of a sweep sector.
+
+    Args:
+        site_lat: Radar latitude, degrees north.
+        site_lon: Radar longitude, degrees east.
+        azimuths_deg: Azimuth of each radial, degrees.
+        grounds_m: Surface distance of each gate, metres.
+
+    Returns:
+        Tuple of latitude and longitude grids shaped ``(n_radials, n_gates)``.
+    """
+    azimuth = np.asarray(azimuths_deg, dtype=float)[:, None]
+    ground = np.asarray(grounds_m, dtype=float)[None, :]
+    azimuth, ground = np.broadcast_arrays(azimuth, ground)
+    lon, lat, _ = _GEOD.fwd(
+        np.full(azimuth.shape, site_lon), np.full(azimuth.shape, site_lat), azimuth, ground
+    )
+    return np.asarray(lat), np.asarray(lon)
+
+
+def local_distance_m(lat: float, lon: float, lats: ArrayLike, lons: ArrayLike) -> FloatArray:
+    """Fast flat-earth distance from one point to many nearby points.
+
+    Accurate to well under 1% over the few kilometres this project needs.
+
+    Args:
+        lat: Reference latitude, degrees north.
+        lon: Reference longitude, degrees east.
+        lats: Other latitudes, degrees north.
+        lons: Other longitudes, degrees east.
+
+    Returns:
+        Distances in metres.
+    """
+    north = (np.asarray(lats, dtype=float) - lat) * 110_850.0
+    east = (np.asarray(lons, dtype=float) - lon) * 111_320.0 * np.cos(np.radians(lat))
+    return np.hypot(north, east)
+
+
 def path_length_m(lons: ArrayLike, lats: ArrayLike) -> float:
     """Geodesic length of a polyline.
 

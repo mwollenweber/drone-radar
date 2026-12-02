@@ -122,6 +122,36 @@ DIELECTRIC_K2 = 0.93
 PERMUTATION_RESAMPLES = 99_999
 PERMUTATION_SEED = 20261202
 
+# --- Live monitor (fixed before the backtest was run; not tuned afterwards) ------
+# "Over New Orleans" means inside NOPD's own police district polygons.
+CITY_BOUNDARY_URL = "https://data.nola.gov/resource/evki-aju8.geojson"
+# A known NOPD drone location is a spot the public log shows repeated launches from.
+KNOWN_SITE_GRID_DEG = 0.001  # about 100 m
+KNOWN_SITE_MIN_LAUNCHES = 3
+KNOWN_SITE_NEAR_M = 1000.0
+# A suspected flight is a new, persistent cluster of point echoes: hits on at
+# least CLUSTER_MIN_SWEEPS Doppler sweeps within CLUSTER_WINDOW_MIN minutes and
+# CLUSTER_RADIUS_M of each other, at a spot that was quiet (no more than
+# CLUSTER_MAX_QUIET_HITS sweeps with a hit) over the CLUSTER_QUIET_MIN minutes
+# before that.
+CLUSTER_WINDOW_MIN = 12.0
+CLUSTER_MIN_SWEEPS = 3
+CLUSTER_RADIUS_M = 500.0
+CLUSTER_QUIET_MIN = 30.0
+CLUSTER_MAX_QUIET_HITS = 1
+CLUSTER_MIN_QUIET_SWEEPS = 3
+ALERT_REFRACTORY_MIN = 30.0
+ALERT_MAX_AGE_MIN = 30.0
+MONITOR_PRIME_MIN = 60.0
+MONITOR_RETAIN_MIN = 180.0
+MONITOR_INTERVAL_S = 120.0
+# Backtest: a cluster counts as "at the flight" within this distance of its path.
+BACKTEST_MATCH_M = 750.0
+BACKTEST_BOOTSTRAP = 2000
+# Confidence prior: share of the log's span with a logged flight launched nearby.
+PRIOR_RADIUS_M = 1000.0
+PRIOR_FLOOR = 1e-5
+
 # --- Paths ---------------------------------------------------------------------
 DEFAULT_DATA_DIR = Path("data")
 DEFAULT_RESULTS_DIR = Path("results")

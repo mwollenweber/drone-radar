@@ -7,9 +7,11 @@ import logging
 from collections.abc import Callable
 from pathlib import Path
 
-from droneradar import config, detect, extract, flights, plots, radar, verify
+from droneradar import backtest, config, detect, extract, flights, monitor, plots, radar, verify
 
 log = logging.getLogger(__name__)
+
+EXPERIMENT_STEPS = ("verify", "flights", "radar", "extract", "analyze", "plots")
 
 
 def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
@@ -39,6 +41,10 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
             "draw the report figures from the result tables",
             plots.run,
         ),
+        "backtest": (
+            "replay cached volumes through the monitor and write its calibration",
+            backtest.run,
+        ),
     }
 
 
@@ -55,7 +61,19 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="step", required=True)
     for name, (text, _) in _steps().items():
         sub.add_parser(name, help=text)
-    sub.add_parser("all", help="run every step in order")
+    sub.add_parser("all", help="run the experiment steps in order (verify through plots)")
+    watch = sub.add_parser(
+        "monitor", help="watch new radar volumes and print an alert per suspected drone flight"
+    )
+    watch.add_argument(
+        "--interval",
+        type=float,
+        default=config.MONITOR_INTERVAL_S,
+        help="seconds between polls of the radar bucket",
+    )
+    watch.add_argument(
+        "--once", action="store_true", help="process what is available now, then exit"
+    )
     return parser
 
 
@@ -75,8 +93,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     for noisy in ("botocore", "boto3", "urllib3", "s3transfer", "matplotlib"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    if args.step == "monitor":
+        monitor.run(args.data_dir, args.results_dir, args.interval, args.once)
+        return 0
     steps = _steps()
-    names = list(steps) if args.step == "all" else [args.step]
+    names = list(EXPERIMENT_STEPS) if args.step == "all" else [args.step]
     for name in names:
         log.info("Step: %s", name)
         steps[name][1](args.data_dir, args.results_dir)

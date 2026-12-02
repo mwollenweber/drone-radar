@@ -55,6 +55,31 @@ def s3_client() -> Any:
     return boto3.client("s3", region_name="us-east-1", config=settings)
 
 
+def list_day_live(client: Any, site: str, day: datetime) -> list[dict[str, Any]]:
+    """List one site's volumes for one UTC day straight from the bucket.
+
+    Args:
+        client: S3 client from :func:`s3_client`.
+        site: Radar identifier.
+        day: Any instant within the UTC day wanted.
+
+    Returns:
+        ``{"key", "size"}`` records sorted by key, without ``_MDM`` objects.
+    """
+    prefix = f"{day:%Y/%m/%d}/{site}/"
+    records: list[dict[str, Any]] = []
+    for page in client.get_paginator("list_objects_v2").paginate(
+        Bucket=config.NEXRAD_BUCKET, Prefix=prefix
+    ):
+        records.extend(
+            {"key": item["Key"], "size": item["Size"]}
+            for item in page.get("Contents", [])
+            if not item["Key"].endswith("_MDM")
+        )
+    records.sort(key=lambda record: record["key"])
+    return records
+
+
 def list_day(client: Any, site: str, day: datetime, index_dir: Path) -> list[dict[str, Any]]:
     """List one site's volumes for one UTC day, caching the listing on disk.
 
@@ -71,17 +96,7 @@ def list_day(client: Any, site: str, day: datetime, index_dir: Path) -> list[dic
     cache = index_dir / f"{site}_{day:%Y%m%d}.json"
     if cache.exists():
         return json.loads(cache.read_text(encoding="utf-8"))
-    prefix = f"{day:%Y/%m/%d}/{site}/"
-    records: list[dict[str, Any]] = []
-    for page in client.get_paginator("list_objects_v2").paginate(
-        Bucket=config.NEXRAD_BUCKET, Prefix=prefix
-    ):
-        records.extend(
-            {"key": item["Key"], "size": item["Size"]}
-            for item in page.get("Contents", [])
-            if not item["Key"].endswith("_MDM")
-        )
-    records.sort(key=lambda record: record["key"])
+    records = list_day_live(client, site, day)
     index_dir.mkdir(parents=True, exist_ok=True)
     cache.write_text(json.dumps(records), encoding="utf-8")
     return records
@@ -187,8 +202,18 @@ def volumes_for_window(
     return selected
 
 
-def _download(client: Any, key: str, size: int, dest: Path) -> bool:
-    """Fetch one object unless a complete copy is already cached."""
+def download(client: Any, key: str, size: int, dest: Path) -> bool:
+    """Fetch one object unless a complete copy is already cached.
+
+    Args:
+        client: S3 client.
+        key: Object key in the NEXRAD bucket.
+        size: Expected size in bytes.
+        dest: Local destination path.
+
+    Returns:
+        True if the object was downloaded, False if it was already cached.
+    """
     if dest.exists() and dest.stat().st_size == size:
         return False
     dest.parent.mkdir(parents=True, exist_ok=True)
@@ -248,7 +273,7 @@ def run(data_dir: Path) -> None:
     with ThreadPoolExecutor(max_workers=_DOWNLOAD_THREADS) as pool:
         fetched = list(
             pool.map(
-                lambda row: _download(client, row.key, int(row.size), data_dir / row.local_path),
+                lambda row: download(client, row.key, int(row.size), data_dir / row.local_path),
                 unique.itertuples(),
             )
         )
