@@ -3,6 +3,7 @@
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring
 
+import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -436,3 +437,59 @@ def test_tracker_forgets_a_period():
     assert not tracker.add(_sweep(38, [(LAT, LON)]))
     again = tracking.Cluster(45 * 60.0, LAT, LON, 3, 4, 8.0, 4.0)
     assert tracker.new_alerts([again]) == [again]
+
+
+def test_base_rate_is_capped_below_one():
+    # Three day-long flights from one spot within a one-day span sum to three times the span.
+    frame = pd.DataFrame(
+        {
+            "latitude": [LAT] * 3,
+            "longitude": [LON] * 3,
+            "total_flight_time": [86400.0] * 3,
+            "takeoff_utc": pd.to_datetime(["2026-01-01", "2026-01-01", "2026-01-02"], utc=True),
+        }
+    )
+    rate = flights.FlightLog(frame).base_rate(LAT, LON)
+    assert rate == 1.0 - config.PRIOR_FLOOR
+    assert 0.0 < monitor.posterior(rate, 2.0) < 1.0
+
+
+class _Source:
+    """Stands in for the boundary endpoint: answers with each text in turn."""
+
+    def __init__(self, *texts):
+        """Queue the response bodies."""
+        self.texts = list(texts)
+        self.calls = 0
+
+    def get(self, _url, **_kwargs):
+        """Return the next body as a successful response."""
+        self.calls += 1
+        return SimpleNamespace(text=self.texts.pop(0), raise_for_status=lambda: None)
+
+
+_DISTRICTS = json.dumps(
+    {"features": [{"geometry": {"type": "Polygon", "coordinates": [SQUARE.tolist()]}}]}
+)
+
+
+def test_load_boundary_does_not_keep_a_response_without_polygons(tmp_path):
+    source = _Source('{"features": []}', '{"error": true}', "not json", _DISTRICTS)
+    cache = tmp_path / "monitor" / "police_districts.geojson"
+    for _ in range(3):
+        with pytest.raises(RuntimeError, match="no polygons"):
+            tracking.load_boundary(tmp_path, source)
+        assert not cache.exists()
+    assert len(tracking.load_boundary(tmp_path, source)) == 1
+    assert len(tracking.load_boundary(tmp_path, source)) == 1  # read from the cache
+    assert source.calls == 4
+
+
+def test_load_boundary_fetches_again_over_a_cached_file_without_polygons(tmp_path):
+    cache = tmp_path / "monitor" / "police_districts.geojson"
+    cache.parent.mkdir()
+    cache.write_text('{"features": []}', encoding="utf-8")
+    source = _Source(_DISTRICTS)
+    assert len(tracking.load_boundary(tmp_path, source)) == 1
+    assert source.calls == 1
+    assert cache.read_text(encoding="utf-8") == _DISTRICTS

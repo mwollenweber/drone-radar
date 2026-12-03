@@ -6,26 +6,34 @@ gate can be compared with its own recent past.
 
 from __future__ import annotations
 
+import logging
 import os
+import zipfile
 from collections import deque
+from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pandas as pd
 
 from droneradar import config, geometry
 from droneradar.detect import neighbour_count
 from droneradar.extract import precip_measure
 from droneradar.geometry import FloatArray
+from droneradar.radar import volume_root
 from droneradar.tracking import CityMask, SweepHits
 
 os.environ.setdefault("PYART_QUIET", "1")
 
+log = logging.getLogger(__name__)
+
 FEATURE_NAMES = ("z", "dz", "speed", "width", "new_valid", "neighbours")
 _MARGIN_DEG = 1.5
 _MARGIN_GATES = 3
+_MAX_WORKERS = 8
 
 
 @dataclass(frozen=True)
@@ -142,13 +150,14 @@ def scan_volume(
 
     Returns:
         The low-tilt Doppler sweeps in time order, the precipitation area
-        fraction, and an error message (empty if the volume was read).
+        fraction, and an error message (empty if the volume was read). A
+        radar that is not selected (:data:`config.RADARS`) is an error too.
     """
     import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
 
-    site = config.RADARS[site_id]
-    mask = CityMask(boundary)
     try:
+        site = config.RADARS[site_id]
+        mask = CityMask(boundary)
         volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
         ranges = volume.range["data"]
         if (
@@ -174,8 +183,27 @@ def scan_volume(
     return sorted(grids, key=lambda item: item.time), precip, ""
 
 
+def _stored_precip(dest: Path) -> float | None:
+    """Read the precipitation fraction of a stored scan; None if it cannot be read."""
+    try:
+        with np.load(dest) as archive:
+            return float(archive["precip"])
+    except (OSError, ValueError, TypeError, KeyError, EOFError, zipfile.BadZipFile) as exc:
+        log.warning(
+            "Stored scan %s is unreadable (%s: %s); scanning the volume again",
+            dest.name,
+            type(exc).__name__,
+            exc,
+        )
+        return None
+
+
 def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str) -> dict[str, Any]:
     """Scan one volume and store its sector grids, unless already stored.
+
+    The file is written under a temporary name and renamed, so a run that is
+    interrupted never leaves a partial scan behind. A stored scan that cannot
+    be read, such as one left by an earlier interrupted run, is scanned again.
 
     Args:
         path: Local path of the Level II file.
@@ -187,10 +215,10 @@ def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str
         Record with the volume name, radar, precipitation fraction and error.
     """
     name = Path(path).name
-    if Path(dest).exists():
-        with np.load(dest) as archive:
-            precip = float(np.asarray(archive.get("precip")))
-        return {"site": site_id, "volume": name, "precip": precip, "error": ""}
+    target = Path(dest)
+    stored = _stored_precip(target) if target.exists() else None
+    if stored is not None:
+        return {"site": site_id, "volume": name, "precip": stored, "error": ""}
     grids, precip, error = scan_volume(path, site_id, boundary)
     if not error:
         arrays: dict[str, Any] = {
@@ -202,9 +230,46 @@ def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str
             arrays[f"refl_{i}"] = grid.refl.astype(np.float16)
             arrays[f"velocity_{i}"] = grid.velocity.astype(np.float16)
             arrays[f"width_{i}"] = grid.width.astype(np.float16)
-        Path(dest).parent.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(dest, **arrays)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        partial = target.with_name(target.name + ".part")
+        with partial.open("wb") as handle:
+            np.savez_compressed(handle, **arrays)
+        partial.replace(target)
     return {"site": site_id, "volume": name, "precip": precip, "error": error}
+
+
+def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> pd.DataFrame:
+    """Scan every downloaded volume in the plan into the sector-grid cache.
+
+    Args:
+        data_dir: Cache directory; scans go under ``scan/SITE/``.
+        plan: One row per unique volume.
+        boundary: City boundary rings.
+
+    Returns:
+        One record per scanned volume with its precipitation fraction. Only
+        the selected radars (:data:`config.RADARS`) are scanned.
+    """
+    root = volume_root(data_dir)
+    plan = plan[plan["site"].isin(list(config.RADARS))]
+    on_disk = np.array([(root / local).exists() for local in plan["local_path"]], dtype=bool)
+    present = plan[on_disk]
+    log.info("Scanning %d of %d planned volumes", len(present), len(plan))
+    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
+        records = list(
+            pool.map(
+                scan_to_cache,
+                [str(root / local) for local in present["local_path"]],
+                present["site"],
+                [boundary] * len(present),
+                [
+                    str(data_dir / "scan" / site / f"{name}.npz")
+                    for site, name in zip(present["site"], present["volume"], strict=True)
+                ],
+                chunksize=8,
+            )
+        )
+    return pd.DataFrame(records, columns=["site", "volume", "precip", "error"])
 
 
 def load_scan(path: Path) -> list[SweepGrid]:

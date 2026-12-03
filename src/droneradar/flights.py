@@ -285,15 +285,25 @@ def run(data_dir: Path, everything: bool = False) -> None:
         socrata.to_csv(out / "socrata.csv", index=False)
         arcgis.to_csv(out / "arcgis_index.csv", index=False)
         sample.to_csv(out / "sample.csv", index=False)
-        for count, row in enumerate(sample.itertuples(), start=1):
-            if row.flight_id not in paths:
-                paths[row.flight_id] = fetch_path(session, int(row.ObjectId))
-                time.sleep(_PAUSE_S)
-            if count % 100 == 0:
-                cache.write_text(json.dumps(paths), encoding="utf-8")
-                log.info("Paths: %d of %d", count, len(sample))
-    cache.write_text(json.dumps(paths), encoding="utf-8")
+        try:
+            for count, row in enumerate(sample.itertuples(), start=1):
+                if row.flight_id not in paths:
+                    paths[row.flight_id] = fetch_path(session, int(row.ObjectId))
+                    time.sleep(_PAUSE_S)
+                if count % 100 == 0:
+                    _save_paths(cache, paths)
+                    log.info("Paths: %d of %d", count, len(sample))
+        finally:
+            # Also on a failed fetch, so the next run resumes from every path fetched.
+            _save_paths(cache, paths)
     log.info("Wrote flight cache to %s", out)
+
+
+def _save_paths(cache: Path, paths: dict[str, list[list[list[float]]]]) -> None:
+    """Write the path cache under a temporary name, then rename it into place."""
+    partial = cache.with_name(cache.name + ".part")
+    partial.write_text(json.dumps(paths), encoding="utf-8")
+    partial.replace(cache)
 
 
 def load_frame(path: Path) -> pd.DataFrame:
@@ -443,10 +453,14 @@ class FlightLog:
             lon: Longitude, degrees east.
 
         Returns:
-            A probability, never below :data:`config.PRIOR_FLOOR`.
+            A probability, never below :data:`config.PRIOR_FLOOR` and never
+            above one minus it. Durations are summed without merging flights
+            that overlap, so the sum is capped: a share cannot reach 1, and a
+            base rate of 1 has no odds to update.
         """
         near = geometry.local_distance_m(lat, lon, self.lat, self.lon) <= config.PRIOR_RADIUS_M
-        return float(max(self.duration_s[near].sum() / self.span_s, config.PRIOR_FLOOR))
+        share = self.duration_s[near].sum() / self.span_s
+        return float(min(max(share, config.PRIOR_FLOOR), 1.0 - config.PRIOR_FLOOR))
 
 
 def load_flight_log(
@@ -470,6 +484,8 @@ def load_flight_log(
     Raises:
         requests.RequestException: If the fetch fails and no copy is on disk.
         ValueError: If the fetch returns no flights and no copy is on disk.
+        KeyError: If the fetch returns a table without the expected columns
+            and no copy is on disk.
     """
     cache = data_dir / "monitor" / "flight_log.csv"
     limit_s = float("inf") if max_age_s is None else max_age_s
@@ -479,7 +495,7 @@ def load_flight_log(
         frame = fetch_socrata(session)
         if frame.empty:
             raise ValueError("the flight log source returned no flights")
-    except (requests.RequestException, ValueError) as exc:
+    except (requests.RequestException, ValueError, KeyError) as exc:
         fallback = cache if cache.exists() else data_dir / "flights" / "socrata.csv"
         if not fallback.exists():
             raise

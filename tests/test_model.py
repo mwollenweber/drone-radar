@@ -3,7 +3,10 @@
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring
 
+import json
+import logging
 from datetime import date, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -370,3 +373,113 @@ def test_flight_measures_and_envelope_summary():
     assert record["share_of_flights_within_site_distance"] == 1.0
     assert record["bounds"]["max_altitude_m"] == pytest.approx(121.92)
     assert record["bounds"]["max_speed_m_s"] == 20.0
+
+
+class _SerialPool:
+    """Stands in for the process pool: runs each job in this process."""
+
+    def __init__(self, **_kwargs):
+        """Accept the pool's options and ignore them."""
+
+    def __enter__(self):
+        """Return the pool itself."""
+        return self
+
+    def __exit__(self, *_exc):
+        """Let any exception through."""
+        return False
+
+    def map(self, function, *iterables, chunksize=1):  # pylint: disable=unused-argument
+        """Apply the function to the jobs in order."""
+        return map(function, *iterables)
+
+
+def test_scan_all_scans_only_the_selected_radars(tmp_path, monkeypatch):
+    monkeypatch.setattr(grids, "ProcessPoolExecutor", _SerialPool)
+    seen = []
+
+    def scan(path, site_id, _boundary, dest):
+        seen.append((site_id, Path(dest).relative_to(tmp_path).as_posix()))
+        return {"site": site_id, "volume": Path(path).name, "precip": 0.0, "error": ""}
+
+    monkeypatch.setattr(grids, "scan_to_cache", scan)
+    rows = []
+    for site in ("KHDC", "TMSY"):
+        local = Path("radar") / site / "20261202" / f"{site}20261202_200000_V06"
+        (tmp_path / local).parent.mkdir(parents=True)
+        (tmp_path / local).touch()
+        rows.append({"site": site, "local_path": str(local), "volume": local.name})
+    plan = pd.DataFrame(rows)
+    monkeypatch.setattr(config, "RADARS", {"KHDC": config.KHDC})
+    scanned = grids.scan_all(tmp_path, plan, [SQUARE])
+    assert seen == [("KHDC", "scan/KHDC/KHDC20261202_200000_V06.npz")]
+    assert scanned["site"].tolist() == ["KHDC"]
+    monkeypatch.setattr(config, "RADARS", {})
+    nothing = grids.scan_all(tmp_path, plan, [SQUARE])
+    assert nothing.empty
+    assert list(nothing.columns) == ["site", "volume", "precip", "error"]
+
+
+def test_trainable_needs_training_and_held_out_flights():
+    assert not model.trainable(pd.DataFrame())
+    assert not model.trainable(pd.DataFrame({"train": [True, True]}))
+    assert not model.trainable(pd.DataFrame({"train": [False]}))
+    assert model.trainable(pd.DataFrame({"train": [True, False]}))
+
+
+def test_write_model_file_keeps_radars_this_run_did_not_train(tmp_path):
+    path = tmp_path / "results" / model.MODEL_FILE
+    both = {
+        "generated_utc": "2026-12-02T19:06:37Z",
+        "radars": {"KHDC": {"threshold": 0.69}, "TMSY": {"threshold": 0.71}},
+    }
+    assert model.write_model_file(path, both) == []
+    assert json.loads(path.read_text(encoding="utf-8")) == both
+    for stamp, threshold in (("2026-12-03T10:00:00Z", 0.75), ("2026-12-04T10:00:00Z", 0.76)):
+        one = {"generated_utc": stamp, "radars": {"TMSY": {"threshold": threshold}}}
+        assert model.write_model_file(path, one) == ["KHDC"]
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        assert stored["generated_utc"] == stamp
+        assert stored["radars"]["TMSY"] == {"threshold": threshold}
+        # The carried record keeps the time it was first generated, however often it is carried.
+        assert stored["radars"]["KHDC"] == {
+            "carried_from_utc": "2026-12-02T19:06:37Z",
+            "threshold": 0.69,
+        }
+
+
+def _no_data(monkeypatch):
+    table = pd.DataFrame({"flight_id": [], "train": pd.Series([], dtype=bool), "date": []})
+    none = np.empty(0)
+    data = model.Dataset(table, {}, (none, none, none), [SQUARE], none)
+    empty = pd.DataFrame(columns=["site", "volume", "precip", "error"])
+    monkeypatch.setattr(model, "load_dataset", lambda data_dir: (data, pd.DataFrame()))
+    monkeypatch.setattr(model, "scan_all", lambda *args: empty)
+    monkeypatch.setattr(
+        model,
+        "collect_bags",
+        lambda *args: (pd.DataFrame(), np.empty((0, len(grids.FEATURE_NAMES)))),
+    )
+
+
+def test_sensitivity_skips_a_radar_without_enough_data(tmp_path, monkeypatch, caplog):
+    _no_data(monkeypatch)
+    with caplog.at_level(logging.WARNING):
+        model.run_sensitivity(tmp_path, tmp_path / "results")
+    stored = json.loads((tmp_path / "results" / "model_sensitivity.json").read_text("utf-8"))
+    assert stored["radars"] == {}
+    assert "KHDC: not enough data to train and test" in caplog.text
+
+
+def test_model_run_leaves_the_model_file_alone_when_nothing_can_be_trained(
+    tmp_path, monkeypatch, caplog
+):
+    _no_data(monkeypatch)
+    results = tmp_path / "results"
+    results.mkdir()
+    earlier = {"generated_utc": "2026-12-02T19:06:37Z", "radars": {"KHDC": {"threshold": 0.69}}}
+    (results / model.MODEL_FILE).write_text(json.dumps(earlier), encoding="utf-8")
+    with caplog.at_level(logging.WARNING):
+        model.run(tmp_path, results)
+    assert json.loads((results / model.MODEL_FILE).read_text(encoding="utf-8")) == earlier
+    assert "was left as it was" in caplog.text

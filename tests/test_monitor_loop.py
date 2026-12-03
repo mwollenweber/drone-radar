@@ -453,3 +453,40 @@ def test_flight_log_falls_back_to_the_copy_on_disk_when_the_fetch_fails(
     assert flights.load_flight_log(tmp_path, requests.Session(), 3600.0).sites[0].launches == 4
     monkeypatch.setattr(flights, "fetch_socrata", lambda session: _log_frame(0))
     assert flights.load_flight_log(tmp_path, requests.Session(), 3600.0).sites[0].launches == 4
+
+
+def test_flight_log_falls_back_when_the_fetched_table_lacks_its_columns(
+    tmp_path, monkeypatch, caplog
+):
+    cache = tmp_path / "monitor" / "flight_log.csv"
+    cache.parent.mkdir()
+    _log_frame(4).to_csv(cache, index=False)
+    _stale(cache, 2)
+
+    def fetch(_session):
+        raise KeyError("takeoff_datetime")
+
+    monkeypatch.setattr(flights, "fetch_socrata", fetch)
+    with caplog.at_level(logging.WARNING):
+        assert flights.load_flight_log(tmp_path, requests.Session(), 3600.0).sites[0].launches == 4
+    assert "Could not refresh the flight log (KeyError" in caplog.text
+
+
+def test_flights_run_keeps_the_paths_fetched_before_a_failure(tmp_path, monkeypatch):
+    sample = pd.DataFrame({"flight_id": ["a", "b", "c"], "ObjectId": [1, 2, 3]})
+    monkeypatch.setattr(flights, "fetch_socrata", lambda session: _log_frame())
+    monkeypatch.setattr(flights, "fetch_arcgis_index", lambda session: sample)
+    monkeypatch.setattr(flights, "sample_flights", lambda socrata, arcgis, everything: sample)
+    monkeypatch.setattr(flights, "_PAUSE_S", 0.0)
+
+    def fetch_path(_session, object_id):
+        if object_id == 3:
+            raise requests.ConnectionError("no route")
+        return [[[-90.0, 29.9], [-90.1, 30.0]]]
+
+    monkeypatch.setattr(flights, "fetch_path", fetch_path)
+    with pytest.raises(requests.ConnectionError):
+        flights.run(tmp_path)
+    cache = tmp_path / "flights" / "paths.json"
+    assert sorted(json.loads(cache.read_text(encoding="utf-8"))) == ["a", "b"]
+    assert not list(cache.parent.glob("*.part"))

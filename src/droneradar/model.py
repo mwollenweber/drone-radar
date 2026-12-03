@@ -14,7 +14,6 @@ import json
 import logging
 import os
 from collections.abc import Iterator
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -37,10 +36,9 @@ from droneradar.grids import (
     gate_features,
     inject_target,
     load_scan,
-    scan_to_cache,
+    scan_all,
     sweep_hits,
 )
-from droneradar.radar import volume_root
 from droneradar.timeutil import LOCAL_TZ, iso_utc, nexrad_key_time
 from droneradar.tracking import Tracker, load_boundary
 
@@ -49,7 +47,6 @@ os.environ.setdefault("PYART_QUIET", "1")
 log = logging.getLogger(__name__)
 
 MODEL_FILE = "monitor_model.json"
-_MAX_WORKERS = 8
 _GAP_S = 900.0
 
 # One entry per replayed sweep: its time, whether the tracker was armed, the
@@ -801,35 +798,43 @@ def load_dataset(data_dir: Path) -> tuple[Dataset, pd.DataFrame]:
     return Dataset(flights, paths, others, boundary, np.empty(0), sites), plan
 
 
-def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> pd.DataFrame:
-    """Scan every downloaded volume in the plan into the sector-grid cache.
+def trainable(bags: pd.DataFrame) -> bool:
+    """Report whether a bag table can be both trained on and tested.
 
     Args:
-        data_dir: Cache directory; scans go under ``scan/SITE/``.
-        plan: One row per unique volume.
-        boundary: City boundary rings.
+        bags: Output of :func:`collect_bags`.
 
     Returns:
-        One record per scanned volume with its precipitation fraction.
+        True if the bags include training flights and held-out flights.
     """
-    root = volume_root(data_dir)
-    present = plan[[(root / local).exists() for local in plan["local_path"]]]
-    log.info("Scanning %d of %d planned volumes", len(present), len(plan))
-    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
-        records = list(
-            pool.map(
-                scan_to_cache,
-                [str(root / local) for local in present["local_path"]],
-                present["site"],
-                [boundary] * len(present),
-                [
-                    str(data_dir / "scan" / site / f"{name}.npz")
-                    for site, name in zip(present["site"], present["volume"], strict=True)
-                ],
-                chunksize=8,
-            )
-        )
-    return pd.DataFrame(records)
+    return not bags.empty and bool(bags["train"].any()) and not bool(bags["train"].all())
+
+
+def write_model_file(path: Path, output: dict[str, Any]) -> list[str]:
+    """Write the model file without dropping radars this run did not train.
+
+    A run limited to some radars, or one in which a radar had too little data,
+    must not remove another radar's model: the monitor would stop watching it
+    without saying so. Records for such radars are carried over from the file
+    already on disk and marked with the time they were generated.
+
+    Args:
+        path: Model file to write.
+        output: This run's content, with the radars it trained under ``radars``.
+
+    Returns:
+        The radars carried over from the existing file.
+    """
+    previous = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    carried = {
+        site_id: {"carried_from_utc": previous.get("generated_utc"), **record}
+        for site_id, record in previous.get("radars", {}).items()
+        if site_id not in output["radars"]
+    }
+    merged = {**output, "radars": {**carried, **output["radars"]}}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+    return sorted(carried)
 
 
 def run(data_dir: Path, results_dir: Path) -> None:
@@ -870,7 +875,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     for site_id, site in config.RADARS.items():
         volumes = scanned.loc[(scanned["site"] == site_id) & (scanned["error"] == ""), "volume"]
         bags, rows = collect_bags(site_id, data_dir / "scan", list(volumes), data)
-        if bags.empty or not bags["train"].any() or bags["train"].all():
+        if not trainable(bags):
             log.warning("%s: not enough data to train and test", site_id)
             continue
         model, record, bags = evaluate_path(bags, rows)
@@ -915,8 +920,17 @@ def run(data_dir: Path, results_dir: Path) -> None:
         )
         output["radars"][site_id] = record
         log.info("%s: %s", site_id, json.dumps({k: v for k, v in record.items() if k != "model"}))
-    results_dir.mkdir(parents=True, exist_ok=True)
-    (results_dir / MODEL_FILE).write_text(json.dumps(output, indent=2), encoding="utf-8")
+    if not output["radars"]:
+        log.warning("No radar could be trained; %s was left as it was", results_dir / MODEL_FILE)
+        return
+    carried = write_model_file(results_dir / MODEL_FILE, output)
+    if carried:
+        log.warning(
+            "%s was not trained in this run; its earlier model was kept in %s. The run "
+            "totals and bounds at the top of that file describe this run only",
+            "/".join(carried),
+            MODEL_FILE,
+        )
     if tables:
         pd.concat(tables).to_csv(
             results_dir / "model_flights.csv", index=False, float_format="%.0f"
@@ -947,6 +961,8 @@ def run_sensitivity(data_dir: Path, results_dir: Path) -> None:
         levels = {}
         for dbz in config.SENSITIVITY_DBZ:
             bags, rows = collect_bags(site_id, data_dir / "scan", list(volumes), data, dbz)
+            if not trainable(bags):
+                break
             _, record, _ = evaluate_path(bags, rows)
             levels[f"{dbz:g}"] = {
                 "test_auc": record["test_auc"],
@@ -956,6 +972,9 @@ def run_sensitivity(data_dir: Path, results_dir: Path) -> None:
                 "likelihood_ratio": record["test_model_hit"]["likelihood_ratio"],
             }
             log.info("%s injected %g dBZ: %s", site_id, dbz, json.dumps(levels[f"{dbz:g}"]))
+        if not levels:
+            log.warning("%s: not enough data to train and test", site_id)
+            continue
         output["radars"][site_id] = levels
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / "model_sensitivity.json").write_text(

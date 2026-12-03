@@ -107,6 +107,12 @@ logged flight (about 56 GB of radar):
 .venv/bin/drone-radar --data-dir data/full --volume-dir data sensitivity
 ```
 
+With `--radars`, `model` scans and trains only the radars named, and counts
+rain only from their volumes. A radar that is left out, or that has too
+little data, keeps the record it already has in `monitor_model.json`, marked
+`carried_from_utc`; the totals and bounds at the top of the file then describe
+the latest run only.
+
 ## Checks
 
 ```bash

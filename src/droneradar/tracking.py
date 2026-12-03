@@ -82,9 +82,12 @@ def parse_boundary(geojson: dict[str, Any]) -> list[np.ndarray]:
 def load_boundary(data_dir: Path, session: requests.Session) -> list[np.ndarray]:
     """Load the NOPD police district boundaries, fetching them once.
 
+    A response is cached only if it holds polygons, and a cached file that
+    holds none is fetched again, so one bad response cannot stop later runs.
+
     Args:
         data_dir: Cache directory; the file is kept under ``monitor/``.
-        session: HTTP session used if the file is not cached yet.
+        session: HTTP session used if no usable file is cached yet.
 
     Returns:
         Outer rings of the eight districts.
@@ -93,15 +96,27 @@ def load_boundary(data_dir: Path, session: requests.Session) -> list[np.ndarray]
         RuntimeError: If the source returns no polygons.
     """
     cache = data_dir / "monitor" / "police_districts.geojson"
-    if not cache.exists():
-        response = session.get(config.CITY_BOUNDARY_URL, params={"$limit": 100}, timeout=120)
-        response.raise_for_status()
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        cache.write_text(response.text, encoding="utf-8")
-    rings = parse_boundary(json.loads(cache.read_text(encoding="utf-8")))
+    if cache.exists():
+        rings = _rings(cache.read_text(encoding="utf-8"))
+        if rings:
+            return rings
+    response = session.get(config.CITY_BOUNDARY_URL, params={"$limit": 100}, timeout=120)
+    response.raise_for_status()
+    rings = _rings(response.text)
     if not rings:
         raise RuntimeError("city boundary source returned no polygons")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(response.text, encoding="utf-8")
     return rings
+
+
+def _rings(text: str) -> list[np.ndarray]:
+    """Parse boundary GeoJSON text; no rings if it is not a feature collection."""
+    try:
+        body = json.loads(text)
+    except ValueError:
+        return []
+    return parse_boundary(body) if isinstance(body, dict) else []
 
 
 @dataclass(frozen=True)

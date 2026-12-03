@@ -3,6 +3,8 @@
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring,protected-access
 
+import logging
+
 import numpy as np
 import pytest
 
@@ -134,3 +136,57 @@ def test_scan_volume_reports_a_read_error(monkeypatch):
     found, _, error = grids.scan_volume("bad-file", "TMSY", [SQUARE])
     assert found == []
     assert error == "OSError: cannot read bad-file"
+
+
+def test_scan_volume_reports_a_radar_that_is_not_selected(monkeypatch):
+    pytest.importorskip("pyart")
+    monkeypatch.setattr(config, "RADARS", {"KHDC": config.KHDC})
+    found, precip, error = grids.scan_volume("unused", "TMSY", [SQUARE])
+    assert found == []
+    assert np.isnan(precip)
+    assert error == "KeyError: 'TMSY'"
+
+
+def _fake_scan(calls):
+    block = np.full((3, 4), 5.0, dtype=np.float32)
+
+    def scan(path, _site_id, _boundary):
+        calls.append(path)
+        return [grids.SweepGrid(60.0, 0.3, block, block.copy(), block.copy())], 0.02, ""
+
+    return scan
+
+
+def test_scan_to_cache_stores_a_scan_once_and_leaves_no_partial_file(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(grids, "scan_volume", _fake_scan(calls))
+    dest = tmp_path / "TMSY" / "TMSY20261202_200000_V08.npz"
+    first = grids.scan_to_cache("vol/TMSY20261202_200000_V08", "TMSY", [SQUARE], str(dest))
+    again = grids.scan_to_cache("vol/TMSY20261202_200000_V08", "TMSY", [SQUARE], str(dest))
+    assert first == again
+    assert first == {
+        "site": "TMSY",
+        "volume": "TMSY20261202_200000_V08",
+        "precip": 0.02,
+        "error": "",
+    }
+    assert len(calls) == 1
+    assert [path.name for path in dest.parent.iterdir()] == [dest.name]
+    assert [grid.time for grid in grids.load_scan(dest)] == [60.0]
+
+
+def test_scan_to_cache_scans_again_when_the_stored_scan_is_unreadable(
+    tmp_path, monkeypatch, caplog
+):
+    calls = []
+    monkeypatch.setattr(grids, "scan_volume", _fake_scan(calls))
+    dest = tmp_path / "TMSY" / "TMSY20261202_200000_V08.npz"
+    dest.parent.mkdir()
+    dest.write_bytes(b"PK\x03\x04 cut short by an interrupted run")
+    with caplog.at_level(logging.WARNING):
+        record = grids.scan_to_cache("vol/TMSY20261202_200000_V08", "TMSY", [SQUARE], str(dest))
+    assert "Stored scan TMSY20261202_200000_V08.npz is unreadable" in caplog.text
+    assert record["precip"] == 0.02
+    assert record["error"] == ""
+    assert len(calls) == 1
+    assert [grid.tilt for grid in grids.load_scan(dest)] == [0.3]
