@@ -31,6 +31,92 @@ Outputs land in `results/`: `flights.csv` (one row per flight), `sweeps.csv`
 (one row per scored radar sweep), `summary.json`, `verification.json` and
 `plots/`.
 
+## Live monitor
+
+```bash
+.venv/bin/drone-radar monitor
+```
+
+Polls the public radar bucket every two minutes for new KHDC and TMSY volumes
+and prints an alert for each suspected drone flight over New Orleans. Each
+alert gives the suspected location, a height range, velocity and direction,
+whether a known NOPD launch site is within 1 km, and a confidence. Alerts are
+also appended to `data/monitor/alerts.csv`.
+
+On a fresh start it reads the previous two hours of volumes, because it
+cannot alert until each gate has a baseline and the tracker has a quiet
+period to compare against. The status line names any radar that is still
+building history. A volume that fails to download is retried on later polls,
+and a failed poll does not stop the monitor.
+
+Detection is suspended for 30 minutes after a volume with precipitation over
+the city, on both radars. Rain cannot be seen coming, so when it arrives any
+alert from the 30 minutes before it is printed again as `WITHDRAWN` and
+logged as a second row in `alerts.csv`.
+
+A suspected flight must fit the flight envelope: inside the NOPD police
+district boundary, within 3,250 m of a known launch site, low enough for the
+radar beam to reach below 400 ft, and moving no faster than 20 m/s.
+
+**Read the confidence.** The held-out test in
+[REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
+detection on either radar. The monitor raises about 0.7 alerts per hour per
+radar, and almost none of them fall on a logged flight. Neither radar's
+held-out likelihood ratio is distinguishable from 1, so the confidence is the
+base rate of logged flights near the spot: at most 1.11% on the log as of
+2026-12-02, which is labelled "very low". The label is computed, not fixed,
+and would change if the log or a rebuilt model did.
+
+Options: `--once` (process what is available and exit), `--interval SECONDS`,
+`--min-confidence P` and `--near-known-only` (filters on what is printed).
+`drone-radar --radars KHDC monitor` scores one radar. The other is still
+downloaded and read for precipitation, because the model was calibrated with
+rain on either radar holding detection.
+
+The monitor keeps its own copy of the flight log in
+`data/monitor/flight_log.csv` and refreshes it once a day. If the number of
+known launch sites no longer matches the model file, it logs a warning,
+because the area it watches then differs from the one the threshold was
+calibrated on.
+
+### Replaying old radar
+
+The monitor itself only reads new volumes. To run its alert rule (the same
+model, threshold and cluster tracker) over the radar already cached for the
+logged flights, and count the alerts and the flights they fall on:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full replay
+```
+
+It needs the scans cached by the `model` step and writes
+`results/monitor_replay.json` and `results/monitor_replay_flights.csv`. A
+flight counts as alerted when an alert is raised within 750 m of its path
+while it is airborne; alerts in the 13 minutes after landing and in the
+control hour either side are counted separately. Read the held-out counts:
+training-day flights were used to fit the model and its threshold. Which days
+were training days is read from the model file, so the replay needs a model
+file written by the current `model` step.
+
+### Rebuilding the model
+
+The monitor loads `results/monitor_model.json`. To rebuild it from every
+logged flight (about 56 GB of radar):
+
+```bash
+.venv/bin/drone-radar --data-dir data/full --volume-dir data flights --all-flights
+.venv/bin/drone-radar --data-dir data/full --volume-dir data radar --no-control-days
+.venv/bin/drone-radar --data-dir data/full --volume-dir data envelope
+.venv/bin/drone-radar --data-dir data/full --volume-dir data model
+.venv/bin/drone-radar --data-dir data/full --volume-dir data sensitivity
+```
+
+With `--radars`, `model` scans and trains only the radars named, and counts
+rain only from their volumes. A radar that is left out, or that has too
+little data, keeps the record it already has in `monitor_model.json`, marked
+`carried_from_utc`; the totals and bounds at the top of the file then describe
+the latest run only.
+
 ## Checks
 
 ```bash
@@ -42,10 +128,18 @@ Outputs land in `results/`: `flights.csv` (one row per flight), `sweeps.csv`
 
 ## Layout
 
-- `src/droneradar/config.py`: sources, radar constants and the pre-registered
-  detection thresholds
+- `src/droneradar/config.py`: sources, radar constants, the pre-registered
+  detection thresholds, and the later monitor and model settings (the module
+  docstring says which are which)
 - `src/droneradar/timeutil.py`: UTC conversion
 - `src/droneradar/geometry.py`: 4/3 earth beam model, path-to-gate mapping,
   radar equation
 - `src/droneradar/flights.py`, `radar.py`, `extract.py`, `detect.py`,
   `plots.py`, `verify.py`: one module per pipeline step
+- `src/droneradar/monitor.py`, `tracking.py`: the live monitor and its
+  cluster tracker
+- `src/droneradar/replay.py`: the monitor's alert rule replayed over cached
+  radar
+- `src/droneradar/grids.py`, `model.py`: per-gate features, the trained
+  detector and its held-out test
+- `src/droneradar/envelope.py`: flight bounds measured from the logged paths

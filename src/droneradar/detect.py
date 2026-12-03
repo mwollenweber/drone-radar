@@ -18,7 +18,7 @@ from scipy import stats
 
 from droneradar import config, geometry
 from droneradar.extract import load_samples
-from droneradar.flights import load_frame, load_paths, logged_intervals
+from droneradar.flights import load_frame, load_paths, logged_epochs
 from droneradar.radar import FLIGHT_WINDOW
 from droneradar.timeutil import iso_utc
 
@@ -439,7 +439,9 @@ def flight_row(flight: Any, parts: list[np.ndarray], state: Any) -> dict[str, An
         "deployment_purpose": flight.deployment_purpose,
         "takeoff_utc": iso_utc(flight.takeoff_utc),
         "landing_utc": iso_utc(flight.landing_utc),
-        "socrata_takeoff_utc": iso_utc(flight.socrata_takeoff_utc),
+        "socrata_takeoff_utc": ""
+        if pd.isna(flight.socrata_takeoff_utc)
+        else iso_utc(flight.socrata_takeoff_utc),
         "duration_s": round(flight.duration_s, 1),
         "takeoff_latitude": flight.latitude,
         "takeoff_longitude": flight.longitude,
@@ -475,13 +477,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     paths = load_paths(data_dir)
     plan = pd.read_csv(data_dir / "radar" / "plan.csv")
     volumes = pd.read_csv(data_dir / "extract" / "volumes.csv")
-    intervals = logged_intervals(
-        load_frame(flights_dir / "socrata.csv"), load_frame(flights_dir / "arcgis_index.csv")
-    )
-    epoch = intervals.assign(
-        start=intervals["start"].map(pd.Timestamp.timestamp),
-        end=intervals["end"].map(pd.Timestamp.timestamp),
-    )
+    epoch = logged_epochs(flights_dir)
     bounds = _window_bounds(plan)
     wet = wet_windows(plan, volumes)
     wet_keys = {(r.flight_id, r.window_id) for r in wet.itertuples() if r.wet is None or r.wet}

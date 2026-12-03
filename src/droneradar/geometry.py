@@ -171,6 +171,48 @@ def azimuth_range(
     return np.asarray(forward) % 360.0, np.asarray(distance)
 
 
+def gate_positions(
+    site_lat: float, site_lon: float, azimuths_deg: ArrayLike, grounds_m: ArrayLike
+) -> tuple[FloatArray, FloatArray]:
+    """Latitude and longitude of every (radial, gate) cell of a sweep sector.
+
+    Args:
+        site_lat: Radar latitude, degrees north.
+        site_lon: Radar longitude, degrees east.
+        azimuths_deg: Azimuth of each radial, degrees.
+        grounds_m: Surface distance of each gate, metres.
+
+    Returns:
+        Tuple of latitude and longitude grids shaped ``(n_radials, n_gates)``.
+    """
+    azimuth = np.asarray(azimuths_deg, dtype=float)[:, None]
+    ground = np.asarray(grounds_m, dtype=float)[None, :]
+    azimuth, ground = np.broadcast_arrays(azimuth, ground)
+    lon, lat, _ = _GEOD.fwd(
+        np.full(azimuth.shape, site_lon), np.full(azimuth.shape, site_lat), azimuth, ground
+    )
+    return np.asarray(lat), np.asarray(lon)
+
+
+def local_distance_m(lat: float, lon: float, lats: ArrayLike, lons: ArrayLike) -> FloatArray:
+    """Fast flat-earth distance from one point to many nearby points.
+
+    Accurate to well under 1% over the few kilometres this project needs.
+
+    Args:
+        lat: Reference latitude, degrees north.
+        lon: Reference longitude, degrees east.
+        lats: Other latitudes, degrees north.
+        lons: Other longitudes, degrees east.
+
+    Returns:
+        Distances in metres.
+    """
+    north = (np.asarray(lats, dtype=float) - lat) * 110_850.0
+    east = (np.asarray(lons, dtype=float) - lon) * 111_320.0 * np.cos(np.radians(lat))
+    return np.hypot(north, east)
+
+
 def path_length_m(lons: ArrayLike, lats: ArrayLike) -> float:
     """Geodesic length of a polyline.
 
@@ -243,17 +285,19 @@ def radial_alignment(lons: ArrayLike, lats: ArrayLike, azimuths_deg: ArrayLike) 
     return np.append(align, align[-1])
 
 
-def relative_azimuth(azimuth_deg: ArrayLike, centre_deg: float) -> FloatArray:
+def relative_azimuth(azimuth_deg: ArrayLike, centre_deg: ArrayLike) -> FloatArray:
     """Wrap azimuths into ``[-180, 180)`` around a centre direction.
 
     Args:
         azimuth_deg: Azimuths, degrees.
-        centre_deg: Direction that maps to zero, degrees.
+        centre_deg: Direction that maps to zero, degrees; one value, or an
+            array that broadcasts against ``azimuth_deg``.
 
     Returns:
         Signed angular offsets from the centre, degrees.
     """
-    return (np.asarray(azimuth_deg, dtype=float) - centre_deg + 180.0) % 360.0 - 180.0
+    offset = np.asarray(azimuth_deg, dtype=float) - np.asarray(centre_deg, dtype=float)
+    return (offset + 180.0) % 360.0 - 180.0
 
 
 def nearest_index(
