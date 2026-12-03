@@ -33,11 +33,11 @@ from droneradar.grids import (
     Sector,
     SectorCache,
     SweepGrid,
+    collect_wet_starts,
     gate_features,
     inject_target,
     load_scan,
     scan_all,
-    stored_precip,
     sweep_hits,
 )
 from droneradar.timeutil import LOCAL_TZ, iso_utc, nexrad_key_time
@@ -298,33 +298,6 @@ def is_wet(times: np.ndarray, wet_starts: np.ndarray) -> np.ndarray:
     before = np.clip(after - 1, 0, wet_starts.size - 1)
     gap = np.minimum(np.abs(wet_starts[after] - times), np.abs(wet_starts[before] - times))
     return gap <= config.PRECIP_HOLD_MIN * 60.0
-
-
-def collect_wet_starts(scan_dir: Path, scanned: pd.DataFrame) -> np.ndarray:
-    """Start times of the wet volumes from every radar, selected or not.
-
-    The monitor and the replay hold detection on rain seen by any radar, so
-    training does too, even when ``--radars`` limits the radars trained. Radars
-    left out of this run contribute the scans already cached for them.
-
-    Args:
-        scan_dir: Directory of cached scans, one subdirectory per radar.
-        scanned: Output of :func:`droneradar.grids.scan_all` for this run.
-
-    Returns:
-        Sorted start times, Unix seconds.
-    """
-    wet = set(scanned.loc[scanned["precip"] > config.PRECIP_AREA_FRACTION, "volume"])
-    this_run = set(scanned["site"])
-    others = [path for path in sorted(scan_dir.glob("*")) if path.is_dir()]
-    for site_dir in others:
-        if site_dir.name in this_run:
-            continue
-        for path in sorted(site_dir.glob("*.npz")):
-            precip = stored_precip(path)
-            if precip is not None and precip > config.PRECIP_AREA_FRACTION:
-                wet.add(path.name.removesuffix(".npz"))
-    return np.sort(np.array([nexrad_key_time(name).timestamp() for name in wet], dtype=float))
 
 
 @dataclass
@@ -641,7 +614,12 @@ def score_thresholds(
             continue
         scores = model.score(features[usable & found[1]])
         sample.append(scores[rng.uniform(size=scores.size) < config.SCORE_SAMPLE_FRACTION])
-    pooled = np.concatenate(sample) if sample else np.array([0.5])
+    pooled = np.concatenate(sample) if sample else np.empty(0)
+    if pooled.size == 0:
+        log.warning(
+            "%s: no usable gate scores on training days; using 0.5 as the threshold", site_id
+        )
+        pooled = np.array([0.5])
     return sorted({float(value) for value in np.quantile(pooled, config.SCORE_QUANTILES)})
 
 
@@ -833,9 +811,15 @@ def trainable(bags: pd.DataFrame) -> bool:
         bags: Output of :func:`collect_bags`.
 
     Returns:
-        True if the bags include training flights and held-out flights.
+        True if the bags include training flights and held-out flights, and
+        the training flights include control sweeps, which the path-level
+        threshold is taken from.
     """
-    return not bags.empty and bool(bags["train"].any()) and not bool(bags["train"].all())
+    if bags.empty:
+        return False
+    train = bags["train"].astype(bool)
+    has_control = bool((train & (bags["period"] == "control")).any())
+    return bool(train.any()) and not bool(train.all()) and has_control
 
 
 def write_model_file(path: Path, output: dict[str, Any]) -> list[str]:

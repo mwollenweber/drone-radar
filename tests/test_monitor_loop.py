@@ -202,7 +202,22 @@ def test_volume_that_fails_to_score_does_not_stop_the_poll(dirs, bucket, monkeyp
         assert watcher.poll(NOW) == 3
     assert scored == [names[0], names[2]]
     assert f"Could not score {names[1]}" in caplog.text
+    assert watcher.counts.unscored == 1
     assert watcher.poll(NOW + timedelta(minutes=2)) == 0
+
+
+def test_watch_once_raises_a_volume_that_could_not_be_scored(dirs, bucket, monkeypatch):
+    watcher = monitor.Monitor(*dirs)
+    bucket.add("TMSY", NOW - timedelta(minutes=5), [])
+
+    def score(*_args):
+        raise ValueError("bad volume")
+
+    poll = watcher.poll
+    monkeypatch.setattr(watcher, "_score", score)
+    monkeypatch.setattr(watcher, "poll", lambda _now: poll(NOW))
+    with pytest.raises(RuntimeError, match="could not score 1 volume"):
+        watcher.watch(0.0, once=True)
 
 
 def test_filters_suppress_instead_of_printing(dirs, bucket, capsys):

@@ -531,11 +531,13 @@ class Counts:
         alerts: Alerts printed.
         suppressed: Alerts held back by the confidence or known-site filter.
         withdrawn: Printed alerts later withdrawn because rain followed.
+        unscored: Volumes downloaded but not scored because scoring failed.
     """
 
     alerts: int = 0
     suppressed: int = 0
     withdrawn: int = 0
+    unscored: int = 0
 
 
 class Monitor:
@@ -646,7 +648,8 @@ class Monitor:
             now: Current time (UTC).
 
         Returns:
-            Number of new volumes processed.
+            Number of new volumes processed. Volumes that failed to score
+            count too, and are added to ``counts.unscored``.
         """
         self._refresh_flight_log(now)
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
@@ -678,6 +681,7 @@ class Monitor:
                 # Part of the volume may already be in the baseline and the
                 # tracker, so it is not retried; the volumes behind it go on.
                 log.exception("Could not score %s; going on with the next volume", dest.name)
+                self.counts.unscored += 1
             self.latest[site_id] = started
             handled += 1
         for site_id in self.states:
@@ -722,8 +726,11 @@ class Monitor:
 
         Args:
             interval_s: Seconds between polls.
-            once: Process what is available now and return; a failed poll is
-                raised instead of retried.
+            once: Process what is available now and return; a failed poll,
+                or a volume that could not be scored, is raised instead.
+
+        Raises:
+            RuntimeError: With ``once``, if a volume could not be scored.
         """
         log.info(
             "Monitoring %s over %d boundary polygons; %d known NOPD launch sites",
@@ -733,6 +740,7 @@ class Monitor:
         )
         try:
             while True:
+                unscored = self.counts.unscored
                 try:
                     handled = self.poll(datetime.now(UTC))
                 except Exception:  # pylint: disable=broad-exception-caught
@@ -741,6 +749,9 @@ class Monitor:
                     log.exception("Poll failed; will try again in %.0f s", interval_s)
                 else:
                     if once:
+                        if self.counts.unscored > unscored:
+                            failed = self.counts.unscored - unscored
+                            raise RuntimeError(f"could not score {failed} volume(s); see the log")
                         break
                     log.info("Waiting: %s", self.status(handled, interval_s))
                 time.sleep(interval_s)
@@ -750,6 +761,8 @@ class Monitor:
             log.warning(
                 "%d volumes could not be downloaded and were not scored", len(self.failures)
             )
+        if self.counts.unscored:
+            log.warning("%d volumes were downloaded but could not be scored", self.counts.unscored)
         log.info(
             "Alerts printed: %d (withdrawn for rain: %d; suppressed by filters: %d)",
             self.counts.alerts,

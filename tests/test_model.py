@@ -7,6 +7,7 @@ import json
 import logging
 from datetime import date, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
@@ -421,10 +422,15 @@ def test_scan_all_scans_only_the_selected_radars(tmp_path, monkeypatch):
 
 
 def test_trainable_needs_training_and_held_out_flights():
+    def bags(train, period):
+        return pd.DataFrame({"train": train, "period": period})
+
     assert not model.trainable(pd.DataFrame())
-    assert not model.trainable(pd.DataFrame({"train": [True, True]}))
-    assert not model.trainable(pd.DataFrame({"train": [False]}))
-    assert model.trainable(pd.DataFrame({"train": [True, False]}))
+    assert not model.trainable(bags([True, True], ["control", "during"]))
+    assert not model.trainable(bags([False], ["control"]))
+    assert model.trainable(bags([True, False], ["control", "during"]))
+    # No control sweep on a training day leaves no false-alarm threshold to take.
+    assert not model.trainable(bags([True, False], ["during", "control"]))
 
 
 def test_write_model_file_keeps_radars_this_run_did_not_train(tmp_path):
@@ -503,9 +509,37 @@ def test_wet_starts_include_radars_left_out_of_the_run(tmp_path):
             "error": ["", ""],
         }
     )
-    starts = model.collect_wet_starts(scan_dir, scanned)
+    starts = grids.collect_wet_starts(scan_dir, scanned)
     expected = [
         pd.Timestamp("2026-10-20 11:00", tz="UTC").timestamp(),
         pd.Timestamp("2026-10-20 12:00", tz="UTC").timestamp(),
     ]
     assert starts.tolist() == expected
+
+
+def test_score_thresholds_survive_a_sample_with_no_usable_gates(monkeypatch):
+    moment = pd.Timestamp("2026-10-20 15:00", tz="UTC")
+    grid = _grid(0)
+    grid = grids.SweepGrid(moment.timestamp(), grid.tilt, grid.refl, grid.velocity, grid.width)
+    shape = grid.refl.shape
+    features = np.zeros((*shape, len(grids.FEATURE_NAMES)))
+
+    def sweeps(*_args):
+        yield grid, features, np.zeros(shape, bool), None
+
+    class Cache:  # pylint: disable=too-few-public-methods
+        """Every gate eligible."""
+
+        def __init__(self, *_args):
+            pass
+
+        def get(self, *_args):
+            return None, np.ones(shape, bool)
+
+    monkeypatch.setattr(model, "iter_sweeps", sweeps)
+    monkeypatch.setattr(model, "SectorCache", Cache)
+    local = moment.tz_convert(model.LOCAL_TZ).date()
+    flights_ = pd.DataFrame({"train": [True], "date": [local]})
+    data = SimpleNamespace(flights=flights_, boundary=[], sites=None, wet_starts=None)
+    fitted = model.Logistic(np.zeros(6), np.ones(6), np.zeros(6), 0.0)
+    assert model.score_thresholds("TMSY", Path("."), [], data, fitted) == [0.5]

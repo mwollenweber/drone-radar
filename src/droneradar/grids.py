@@ -24,6 +24,7 @@ from droneradar.detect import neighbour_count
 from droneradar.extract import precip_measure
 from droneradar.geometry import FloatArray
 from droneradar.radar import volume_root
+from droneradar.timeutil import nexrad_key_time
 from droneradar.tracking import CityMask, SweepHits
 
 os.environ.setdefault("PYART_QUIET", "1")
@@ -270,6 +271,33 @@ def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> 
             )
         )
     return pd.DataFrame(records, columns=["site", "volume", "precip", "error"])
+
+
+def collect_wet_starts(scan_dir: Path, scanned: pd.DataFrame) -> np.ndarray:
+    """Start times of the wet volumes from every radar, selected or not.
+
+    The monitor and the replay hold detection on rain seen by any radar, so
+    training does too, even when ``--radars`` limits the radars trained. Radars
+    left out of this run contribute the scans already cached for them.
+
+    Args:
+        scan_dir: Directory of cached scans, one subdirectory per radar.
+        scanned: Output of :func:`scan_all` for this run.
+
+    Returns:
+        Sorted start times, Unix seconds.
+    """
+    wet = set(scanned.loc[scanned["precip"] > config.PRECIP_AREA_FRACTION, "volume"])
+    this_run = set(scanned["site"])
+    others = [path for path in sorted(scan_dir.glob("*")) if path.is_dir()]
+    for site_dir in others:
+        if site_dir.name in this_run:
+            continue
+        for path in sorted(site_dir.glob("*.npz")):
+            precip = stored_precip(path)
+            if precip is not None and precip > config.PRECIP_AREA_FRACTION:
+                wet.add(path.name.removesuffix(".npz"))
+    return np.sort(np.array([nexrad_key_time(name).timestamp() for name in wet], dtype=float))
 
 
 def load_scan(path: Path) -> list[SweepGrid]:
