@@ -259,7 +259,7 @@ def rate_summary(table: pd.DataFrame, prefix: str) -> dict[str, Any]:
         "likelihood_ratio": likelihood_ratio(*totals),
         "likelihood_ratio_ci95": [float(v) for v in np.percentile(ratios, [2.5, 97.5])]
         if ratios
-        else [0.0, 0.0],
+        else [None, None],
         "permutation": paired_permutation(counts[:, 0] / counts[:, 1], counts[:, 2] / counts[:, 3])
         if len(counts)
         else {},

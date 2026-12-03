@@ -257,6 +257,17 @@ def test_format_alert_states_a_ratio_whose_interval_excludes_one():
     assert "chance" not in text
 
 
+def test_empty_held_out_interval_is_no_evidence():
+    for interval in ([None, None], [0.0, 0.0]):  # current and older model files
+        record = {"likelihood_ratio": 3.0, "likelihood_ratio_ci95": interval}
+        assert monitor.held_out_interval(record) is None
+        assert monitor.applied_ratio(record) == 1.0
+        cluster = tracking.Cluster(1_796_000_000.0, LAT + 0.001, LON, 3, 5, 9.5, 4.2)
+        text = monitor.format_alert(cluster, "TMSY", _log(), {"TMSY": record})
+        assert "the held-out test had no usable flights" in text
+        assert "CI" not in text
+
+
 def test_applied_ratio_is_one_unless_the_interval_excludes_one():
     assert monitor.applied_ratio(None) == 1.0
     khdc = {"likelihood_ratio": 2.7641884517586766, "likelihood_ratio_ci95": [0.35, 8.93]}

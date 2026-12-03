@@ -186,6 +186,7 @@ def test_rate_summary_with_no_usable_flights():
     record = model.rate_summary(empty, "hit")
     assert record["flights"] == 0
     assert record["likelihood_ratio"] == 1.0
+    assert record["likelihood_ratio_ci95"] == [None, None]
 
 
 def _dataset():

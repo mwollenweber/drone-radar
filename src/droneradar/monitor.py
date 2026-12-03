@@ -85,6 +85,18 @@ def percent(probability: float) -> str:
     return f"{probability:.2%}" if probability < 0.1 else f"{probability:.0%}"
 
 
+def held_out_interval(record: dict[str, Any] | None) -> tuple[float, float] | None:
+    """The 95% interval of a radar's held-out likelihood ratio, or None if it has none.
+
+    A held-out test with no usable flights has no interval: ``[null, null]``
+    in the model file, or ``[0, 0]`` in older ones (a ratio is always positive).
+    """
+    low, high = (record or {}).get("likelihood_ratio_ci95") or (None, None)
+    if low is None or high is None or not np.isfinite(high) or high <= 0.0:
+        return None
+    return float(low), float(high)
+
+
 def applied_ratio(record: dict[str, Any] | None) -> float:
     """Likelihood ratio the monitor may apply for one radar.
 
@@ -95,11 +107,12 @@ def applied_ratio(record: dict[str, Any] | None) -> float:
         record: The radar's calibration record, or None if it has none.
 
     Returns:
-        The held-out likelihood ratio if its interval excludes 1, else 1.0.
+        The held-out likelihood ratio if it has an interval excluding 1, else 1.0.
     """
-    if not record:
+    interval = held_out_interval(record)
+    if record is None or interval is None:
         return 1.0
-    low, high = record["likelihood_ratio_ci95"]
+    low, high = interval
     return 1.0 if low <= 1.0 <= high else float(record["likelihood_ratio"])
 
 
@@ -339,8 +352,13 @@ def format_alert(
     record = calibration.get(site_id)
     prior = log_model.base_rate(cluster.lat, cluster.lon)
     chance = confidence(cluster, site_id, log_model, calibration)
-    if record:
-        low, high = record["likelihood_ratio_ci95"]
+    interval = held_out_interval(record)
+    if not record:
+        basis = "no model calibration found, likelihood ratio assumed 1"
+    elif interval is None:
+        basis = "likelihood ratio 1 (the held-out test had no usable flights to estimate it)"
+    else:
+        low, high = interval
         held_out = f"{float(record['likelihood_ratio']):.2f}, 95% CI {low:.2f} to {high:.2f}"
         if applied_ratio(record) == 1.0:
             basis = (
@@ -349,8 +367,6 @@ def format_alert(
             )
         else:
             basis = f"held-out likelihood ratio {held_out}"
-    else:
-        basis = "no model calibration found, likelihood ratio assumed 1"
     nearest = log_model.nearest_site(cluster.lat, cluster.lon)
     if nearest is None:
         where = "no known NOPD launch sites loaded"
@@ -542,12 +558,14 @@ class Counts:
         withdrawn: Printed alerts later withdrawn because rain followed.
         unscored: Volumes downloaded but not scored, or not checked for rain,
             because they could not be read or scoring failed.
+        skipped: Volumes given up on after repeated failed downloads.
     """
 
     alerts: int = 0
     suppressed: int = 0
     withdrawn: int = 0
     unscored: int = 0
+    skipped: int = 0
 
 
 class Monitor:
@@ -592,7 +610,6 @@ class Monitor:
             site_id: RadarState(self.calibration[site_id], self._sector_cache(site_id))
             for site_id in wanted
         }
-        self.rain_only = [site_id for site_id in config.ALL_RADARS if site_id not in self.states]
         self._check_sites()
         self.seen: set[str] = set()
         self.failures: dict[str, int] = {}
@@ -602,6 +619,11 @@ class Monitor:
         self.rain = RainHold()
         self.recent: list[tuple[float, dict[str, Any]]] = []
         self.latest: dict[str, datetime] = {}
+
+    @property
+    def rain_only(self) -> list[str]:
+        """Radars read only for precipitation: every known radar not scored."""
+        return [site_id for site_id in config.ALL_RADARS if site_id not in self.states]
 
     def _sector_cache(self, site_id: str) -> SectorCache:
         """Build one radar's sector grids around the log's known launch sites."""
@@ -782,9 +804,11 @@ class Monitor:
                 time.sleep(interval_s)
         except KeyboardInterrupt:
             log.info("Stopped")
-        if self.failures:
+        undownloaded = len(self.failures) + self.counts.skipped
+        if undownloaded:
             log.warning(
-                "%d volumes could not be downloaded and were not scored", len(self.failures)
+                "%d volumes could not be downloaded and were neither scored nor checked for rain",
+                undownloaded,
             )
         if self.counts.unscored:
             log.warning("%d volumes were downloaded but could not be scored", self.counts.unscored)
@@ -819,7 +843,13 @@ class Monitor:
             else:
                 del self.failures[key]
                 self.seen.add(key)
-                log.error("Skipping %s after %d failed downloads (%s)", dest.name, attempts, reason)
+                self.counts.skipped += 1
+                log.error(
+                    "Skipping %s after %d failed downloads (%s); it was not checked for rain",
+                    dest.name,
+                    attempts,
+                    reason,
+                )
             return None
         self.failures.pop(key, None)
         return dest
@@ -827,9 +857,8 @@ class Monitor:
     def _score(self, site_id: str, dest: Path, now: datetime) -> None:
         """Scan one downloaded volume, score it and print any new alerts.
 
-        A volume from a radar that is watched only for rain is measured for
-        precipitation and not scored. A volume that cannot be read is counted
-        in ``counts.unscored``.
+        A rain-only radar's volume is only measured for precipitation. A volume
+        that cannot be read is counted in ``counts.unscored``.
         """
         if site_id not in self.states:
             precip, error = volume_precip(str(dest), site_id)
@@ -890,9 +919,8 @@ class Monitor:
         for state in self.states.values():
             state.forget_between(started - hold_s, started + hold_s)
         caught = [record for moment, record in self.recent if abs(moment - started) <= hold_s]
-        self.recent = [
-            item for item in self.recent if hold_s < abs(item[0] - started) <= 3.0 * hold_s
-        ]
+        # The rest stay, however far off, for a later wet volume; _forget ages them out.
+        self.recent = [item for item in self.recent if abs(item[0] - started) > hold_s]
         for record in caught:
             self.counts.withdrawn += 1
             emit(format_withdrawal(record, started))

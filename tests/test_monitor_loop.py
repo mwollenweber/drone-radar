@@ -294,8 +294,14 @@ def test_volume_that_never_downloads_is_skipped_after_the_last_attempt(dirs, buc
         # The last failed attempt gives up on the volume, and the one behind it goes through.
         assert watcher.poll(NOW + timedelta(minutes=config.MONITOR_MAX_ATTEMPTS)) == 1
     assert f"Skipping {first}" in caplog.text
+    assert "it was not checked for rain" in caplog.text
     assert bucket.downloads == [second]
     assert not watcher.failures
+    assert watcher.counts.skipped == 1
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        watcher.watch(0.0, once=True)
+    assert "1 volumes could not be downloaded" in caplog.text
 
 
 def test_listing_failure_leaves_the_other_radar_running(dirs, bucket, caplog):
@@ -461,6 +467,25 @@ def test_rain_on_one_radar_holds_the_other_within_a_poll(dirs, bucket, capsys):
     assert watcher.poll(NOW) == 25
     assert capsys.readouterr().out == ""
     assert watcher.counts.alerts == 0
+
+
+def test_alert_long_after_a_late_wet_volume_can_still_be_withdrawn(dirs, capsys):
+    watcher = monitor.Monitor(*dirs)
+    wet = NOW - timedelta(minutes=100)
+    alert = NOW - timedelta(minutes=5)
+    record = {
+        "status": "alert",
+        "time_utc": f"{alert:%Y-%m-%dT%H:%M:%SZ}",
+        "radar": "KHDC",
+        "latitude": SITE_LAT,
+        "longitude": SITE_LON,
+    }
+    watcher.recent = [(alert.timestamp(), record)]
+    watcher._rain(f"TMSY{wet:%Y%m%d_%H%M%S}_V06", 0.5)  # listed late, long before the alert
+    assert watcher.counts.withdrawn == 0
+    watcher._rain(f"TMSY{NOW:%Y%m%d_%H%M%S}_V06", 0.5)
+    assert watcher.counts.withdrawn == 1
+    assert "=== WITHDRAWN: SUSPECTED DRONE FLIGHT" in capsys.readouterr().out
 
 
 def test_rain_hold_matches_the_training_rule():
