@@ -99,6 +99,32 @@ def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
     assert cluster.mean_speed == 4.0
 
 
+def test_tracker_too_fast_seed_does_not_suppress_a_slow_neighbour():
+    def north(metres):
+        return LAT + metres / 110_850.0
+
+    tracker = tracking.Tracker()
+    _quiet_history(tracker)
+    # The slow spot: two earlier hits 300 m south of it, more than 500 m from the fast seed.
+    tracker.add(_sweep(30, [(north(-300), LON)]))
+    tracker.add(_sweep(34, [(north(-300), LON)]))
+    # The fast seed's support races south through the 30 seconds before the last sweep.
+    tracker.add(_sweep(37.5, [(north(900), LON)]))
+    tracker.add(_sweep(37.75, [(north(550), LON)]))
+    last = tracking.SweepHits(
+        time=38 * 60.0,
+        elevation=0.3,
+        lat=np.array([north(450), LAT]),
+        lon=np.array([LON, LON]),
+        dbz=np.array([20.0, 8.0]),  # the fast seed is the stronger, so it is tried first
+        velocity=np.array([-4.0, -4.0]),
+    )
+    clusters = tracker.add(last)
+    assert len(clusters) == 1
+    assert clusters[0].track_speed <= config.MAX_DRONE_SPEED
+    assert clusters[0].lat < north(300)
+
+
 def test_tracker_ignores_hits_too_far_apart():
     tracker = tracking.Tracker()
     _quiet_history(tracker)

@@ -173,6 +173,38 @@ def test_fresh_start_alerts_on_a_new_persistent_echo(dirs, bucket, capsys):
     assert watcher.poll(NOW + timedelta(minutes=2)) == 0
 
 
+def test_alert_log_that_cannot_be_written_does_not_stop_scoring(dirs, bucket, capsys, caplog):
+    data, _ = dirs
+    (data / "monitor" / config.ALERT_LOG_FILE).mkdir()  # opening it as a file fails
+    watcher = monitor.Monitor(*dirs)
+    _fill(bucket, _eligible_cell(watcher))
+    with caplog.at_level(logging.ERROR):
+        assert watcher.poll(NOW) == 24
+    assert "SUSPECTED DRONE FLIGHT" in capsys.readouterr().out
+    assert watcher.counts.alerts == 1
+    assert "Could not write to the alert log" in caplog.text
+
+
+def test_volume_that_fails_to_score_does_not_stop_the_poll(dirs, bucket, monkeypatch, caplog):
+    watcher = monitor.Monitor(*dirs)
+    names = [bucket.add("TMSY", NOW - timedelta(minutes=back), []) for back in (15, 10, 5)]
+    scored = []
+    original = watcher._score  # pylint: disable=protected-access
+
+    def score(site_id, dest, now):
+        if dest.name == names[1]:
+            raise ValueError("bad volume")
+        scored.append(dest.name)
+        original(site_id, dest, now)
+
+    monkeypatch.setattr(watcher, "_score", score)
+    with caplog.at_level(logging.ERROR):
+        assert watcher.poll(NOW) == 3
+    assert scored == [names[0], names[2]]
+    assert f"Could not score {names[1]}" in caplog.text
+    assert watcher.poll(NOW + timedelta(minutes=2)) == 0
+
+
 def test_filters_suppress_instead_of_printing(dirs, bucket, capsys):
     watcher = monitor.Monitor(*dirs)
     watcher.min_confidence = 0.5

@@ -229,13 +229,16 @@ class Tracker:
         for i in np.lexsort((-sweep.dbz, -support)):
             if not eligible[i] or taken[i]:
                 continue
+            cluster = _summarise(sweep, int(i), recent, int(support[i]))
+            if cluster.track_speed > config.MAX_DRONE_SPEED:
+                # Too fast for a drone. Its neighbours are left free, since a
+                # seed nearby gathers different support and may move slowly.
+                continue
             taken |= (
                 geometry.local_distance_m(sweep.lat[i], sweep.lon[i], sweep.lat, sweep.lon)
                 <= config.CLUSTER_RADIUS_M
             )
-            cluster = _summarise(sweep, int(i), recent, int(support[i]))
-            if np.isnan(cluster.track_speed) or cluster.track_speed <= config.MAX_DRONE_SPEED:
-                clusters.append(cluster)
+            clusters.append(cluster)
         return clusters
 
     def forget_between(self, start: float, end: float) -> None:

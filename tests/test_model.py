@@ -483,3 +483,29 @@ def test_model_run_leaves_the_model_file_alone_when_nothing_can_be_trained(
         model.run(tmp_path, results)
     assert json.loads((results / model.MODEL_FILE).read_text(encoding="utf-8")) == earlier
     assert "was left as it was" in caplog.text
+
+
+def test_wet_starts_include_radars_left_out_of_the_run(tmp_path):
+    scan_dir = tmp_path / "scan"
+    for site, name, precip in (
+        ("KHDC", "KHDC20261020_120000_V06", 0.9),  # wet, from a radar not in this run
+        ("KHDC", "KHDC20261020_130000_V06", 0.0),
+        ("TMSY", "TMSY20261020_140000_V08", 0.9),  # this run's own scans are not reread
+    ):
+        (scan_dir / site).mkdir(parents=True, exist_ok=True)
+        np.savez(scan_dir / site / f"{name}.npz", precip=precip)
+    (scan_dir / "KHDC" / "KHDC20261020_150000_V06.npz").write_bytes(b"broken")
+    scanned = pd.DataFrame(
+        {
+            "site": ["TMSY", "TMSY"],
+            "volume": ["TMSY20261020_110000_V08", "TMSY20261020_140000_V08"],
+            "precip": [0.9, 0.0],
+            "error": ["", ""],
+        }
+    )
+    starts = model.collect_wet_starts(scan_dir, scanned)
+    expected = [
+        pd.Timestamp("2026-10-20 11:00", tz="UTC").timestamp(),
+        pd.Timestamp("2026-10-20 12:00", tz="UTC").timestamp(),
+    ]
+    assert starts.tolist() == expected

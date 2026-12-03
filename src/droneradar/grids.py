@@ -183,7 +183,7 @@ def scan_volume(
     return sorted(grids, key=lambda item: item.time), precip, ""
 
 
-def _stored_precip(dest: Path) -> float | None:
+def stored_precip(dest: Path) -> float | None:
     """Read the precipitation fraction of a stored scan; None if it cannot be read."""
     try:
         with np.load(dest) as archive:
@@ -216,7 +216,7 @@ def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str
     """
     name = Path(path).name
     target = Path(dest)
-    stored = _stored_precip(target) if target.exists() else None
+    stored = stored_precip(target) if target.exists() else None
     if stored is not None:
         return {"site": site_id, "volume": name, "precip": stored, "error": ""}
     grids, precip, error = scan_volume(path, site_id, boundary)

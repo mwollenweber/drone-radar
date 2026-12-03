@@ -672,7 +672,12 @@ class Monitor:
                     waiting.add(site_id)
                 continue
             self.seen.add(record["key"])
-            self._score(site_id, dest, now)
+            try:
+                self._score(site_id, dest, now)
+            except Exception:  # pylint: disable=broad-exception-caught
+                # Part of the volume may already be in the baseline and the
+                # tracker, so it is not retried; the volumes behind it go on.
+                log.exception("Could not score %s; going on with the next volume", dest.name)
             self.latest[site_id] = started
             handled += 1
         for site_id in self.states:
@@ -846,8 +851,21 @@ class Monitor:
         """Append one row to the alert log, writing the header on first use.
 
         A log whose columns differ from the row's is set aside under a dated
-        name first, so rows never land under the wrong header.
+        name first, so rows never land under the wrong header. A row that
+        cannot be written is logged as an error: the alert has already been
+        printed, and scoring must go on.
         """
+        try:
+            self._append_alert(record)
+        except OSError as exc:
+            log.error(
+                "Could not write to the alert log (%s: %s); the alert above was printed only",
+                type(exc).__name__,
+                exc,
+            )
+
+    def _append_alert(self, record: dict[str, Any]) -> None:
+        """Append one row to the alert log; see :meth:`_log_alert`."""
         path = self.data_dir / "monitor" / config.ALERT_LOG_FILE
         path.parent.mkdir(parents=True, exist_ok=True)
         if path.exists():
