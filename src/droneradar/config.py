@@ -130,7 +130,8 @@ DIELECTRIC_K2 = 0.93
 PERMUTATION_RESAMPLES = 99_999
 PERMUTATION_SEED = 20261202
 
-# --- Live monitor (fixed before the backtest was run; not tuned afterwards) ------
+# --- Live monitor (fixed before the backtest was run; not tuned afterwards, ------
+# --- except CLUSTER_WINDOW_MIN, as noted below) ---------------------------------
 # "Over New Orleans" means inside NOPD's own police district polygons.
 CITY_BOUNDARY_URL = "https://data.nola.gov/resource/evki-aju8.geojson"
 # A known NOPD drone location is a spot the public log shows repeated launches from.
@@ -142,7 +143,16 @@ KNOWN_SITE_NEAR_M = 1000.0
 # CLUSTER_RADIUS_M of each other, at a spot that was quiet (no more than
 # CLUSTER_MAX_QUIET_HITS sweeps with a hit) over the CLUSTER_QUIET_MIN minutes
 # before that.
-CLUSTER_WINDOW_MIN = 12.0
+#
+# CLUSTER_WINDOW_MIN is the one value here changed after the backtest. It was
+# 12 until 2026-12-02. TMSY's low sweeps come 359.9 s apart, so three of them
+# span 719.8 s: 0.2 s inside a 12 minute window. On 7.6% of TMSY's low sweeps
+# over the full log a gap ran long, the window held only two low sweeps and no
+# alert was possible. 13 minutes holds three across the usual long gap (about
+# 390 s) and leaves 0.3% of low sweeps short. The change was made for that
+# timing reason and the model was then rebuilt; it was not chosen by comparing
+# detection results.
+CLUSTER_WINDOW_MIN = 13.0
 CLUSTER_MIN_SWEEPS = 3
 CLUSTER_RADIUS_M = 500.0
 CLUSTER_QUIET_MIN = 30.0
@@ -167,7 +177,7 @@ MONITOR_MAX_ATTEMPTS = 5
 # this, so that launch sites and base rates follow the log.
 FLIGHT_LOG_MAX_AGE_H = 24.0
 # Below this apparent ground speed the hits are reported as not having moved:
-# one 150 m gate over a 12 minute window is about 0.2 m/s.
+# one 150 m gate over a 13 minute window is about 0.2 m/s.
 TRACK_MIN_SPEED = 0.5
 ALERT_LOG_FILE = "alerts.csv"
 # Backtest: a cluster counts as "at the flight" within this distance of its path.

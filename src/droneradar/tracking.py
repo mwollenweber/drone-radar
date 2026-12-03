@@ -300,7 +300,7 @@ def estimate_track(
     """Estimate apparent ground speed and heading from positions over time.
 
     A straight line is fitted to the north and east positions against time.
-    Positions are gate centres, so the estimate is coarse: over a 12 minute
+    Positions are gate centres, so the estimate is coarse: over a 13 minute
     window one gate of movement is a fraction of a metre per second.
 
     Args:

@@ -87,9 +87,10 @@ def test_tracker_is_not_armed_without_quiet_history():
 def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
     tracker = tracking.Tracker()
     _quiet_history(tracker)
-    assert not tracker.add(_sweep(30, [(LAT, LON)]))
-    assert not tracker.add(_sweep(34, [(LAT + 0.001, LON)]))
-    clusters = tracker.add(_sweep(38, [(LAT, LON + 0.001)]))
+    # Hits at 31, 35 and 39 minutes: the last quiet sweep, at 25, is outside the window.
+    assert not tracker.add(_sweep(31, [(LAT, LON)]))
+    assert not tracker.add(_sweep(35, [(LAT + 0.001, LON)]))
+    clusters = tracker.add(_sweep(39, [(LAT, LON + 0.001)]))
     assert len(clusters) == 1
     cluster = clusters[0]
     assert cluster.sweeps_hit == 3
@@ -97,6 +98,17 @@ def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
     assert cluster.lat == pytest.approx(LAT + 0.001 / 3, abs=1e-6)
     assert cluster.peak_dbz == 8.0
     assert cluster.mean_speed == 4.0
+
+
+def test_tracker_window_holds_three_six_minute_sweeps_when_one_runs_late():
+    # TMSY's low sweeps come 359.9 s apart, with an occasional gap of up to 390 s.
+    tracker = tracking.Tracker()
+    _quiet_history(tracker)
+    assert not tracker.add(_sweep(30, [(LAT, LON)]))
+    assert not tracker.add(_sweep(30 + 359.9 / 60.0, [(LAT, LON)]))
+    clusters = tracker.add(_sweep(30 + (359.9 + 390.0) / 60.0, [(LAT, LON)]))
+    assert len(clusters) == 1
+    assert clusters[0].sweeps_hit == 3
 
 
 def test_tracker_too_fast_seed_does_not_suppress_a_slow_neighbour():

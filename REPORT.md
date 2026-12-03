@@ -273,12 +273,14 @@ These are interpretations. None was tested directly.
 
 ## Full-log retest and live monitor
 
-Added 2026-12-02 after the experiment above. Run: 2026-12-02T19:06:37Z.
+Added 2026-12-02 after the experiment above. Run: 2026-12-03T05:06:34Z, with
+the cluster window at 13 minutes. The first run, 2026-12-02T19:06:37Z, used 12;
+see the last point under [What changed](#what-changed).
 
 **Still no usable detection.** With every logged flight ingested, a trained
 model, rain excluded and detections confined to where and how NOPD drones can
 fly, neither radar separates logged flights from the surrounding hour well
-enough to act on. The monitor now raises well under one alert per hour, and on
+enough to act on. The monitor now raises under one alert per hour, and on
 held-out days almost none of its alerts fell on a logged flight.
 
 ### What changed
@@ -305,6 +307,20 @@ held-out days almost none of its alerts fell on a logged flight.
 - **Flight envelope.** Detections must fit the bounds in the next section.
 - **Alert budget.** The monitor's score threshold is the lowest one that gave
   at most 1 alert per hour per radar on training days.
+- **Cluster window widened from 12 to 13 minutes, after the first run.** An
+  alert needs hits on 3 Doppler sweeps inside the window, and only the lowest
+  tilt can produce a hit. TMSY's low sweeps usually come 359.9 s apart, so
+  three of them span 719.8 s, 0.2 s inside a 12-minute window. Whenever a gap
+  ran long the window held two low sweeps and no alert was possible: 7.6% of
+  TMSY's low sweeps in the full-log scans (630 of 8,282), against 0.3% at 13
+  minutes (23 of 8,265). This is the one monitor setting changed after seeing
+  a backtest. It was changed for the timing reason, the model was rebuilt and
+  every figure below is from the rebuild; the 12-minute figures are kept at
+  the end of [Confirmed: results](#confirmed-results) for comparison. The
+  timing counts are a one-off tally over the cached scans, not a pipeline
+  step. The wider window does not help short flights: where TMSY sweeps low
+  once every 6 minutes, a flight under about 12 minutes spans two low sweeps
+  and cannot raise an alert at either width.
 
 ### Flight envelope
 
@@ -356,20 +372,20 @@ gate among the path gates that fit the envelope.
 
 | Radar | Detector | Flights | Hit rate, airborne | Hit rate, control hour | Likelihood ratio (95% CI) | Paired p (two-sided) |
 |-------|----------|--------:|-------------------:|-----------------------:|--------------------------:|---------------------:|
-| KHDC | Original strict rule, all days | 224 | 15.9% (150/943) | 16.1% (514/3,185) | 0.99 (0.78 to 1.21) | 0.63 |
-| KHDC | Trained model, held-out | 101 | 12.1% (42/347) | 6.9% (92/1,326) | 1.73 (1.09 to 2.69) | 0.19 |
-| TMSY | Original strict rule, all days | 469 | 37.5% (661/1,765) | 41.1% (2,013/4,900) | 0.91 (0.83 to 0.99) | 0.54 |
-| TMSY | Trained model, held-out | 205 | 9.3% (56/602) | 8.3% (169/2,039) | 1.12 (0.72 to 1.62) | 0.85 |
+| KHDC | Original strict rule, all days | 223 | 15.9% (150/941) | 16.2% (507/3,124) | 0.98 (0.80 to 1.19) | 0.57 |
+| KHDC | Trained model, held-out | 101 | 12.4% (43/347) | 7.4% (96/1,302) | 1.67 (1.04 to 2.63) | 0.20 |
+| TMSY | Original strict rule, all days | 465 | 37.6% (659/1,751) | 41.0% (1,958/4,771) | 0.92 (0.83 to 1.00) | 0.52 |
+| TMSY | Trained model, held-out | 205 | 9.5% (57/602) | 8.2% (164/1,988) | 1.15 (0.73 to 1.68) | 0.97 |
 
 Held-out AUC of the trained model (0.5 is chance; interval from resampling
-flights): KHDC 0.530 (0.492 to 0.570), TMSY 0.534 (0.499 to 0.567).
+flights): KHDC 0.531 (0.493 to 0.571), TMSY 0.532 (0.501 to 0.563).
 
 The monitor, city-wide, on held-out days:
 
 | Radar | Alerts per hour | Sweeps with a cluster at a logged path, airborne | Same, control hour |
 |-------|----------------:|-------------------------------------------------:|-------------------:|
-| KHDC | 0.55 | 2 of 1,253 | 2 of 5,248 |
-| TMSY | 0.66 | 0 of 1,116 | 0 of 3,721 |
+| KHDC | 0.65 | 2 of 1,247 | 2 of 5,101 |
+| TMSY | 0.73 | 0 of 1,116 | 0 of 3,557 |
 
 A cluster counts as "at a logged path" within 750 m of it.
 
@@ -377,7 +393,8 @@ A live run at 2026-12-02T19:13Z processed the previous hour on both radars
 and raised no alerts. That is weak evidence. The monitor then read only 60
 minutes of history on a fresh start, and it cannot alert until each gate has a
 baseline (4 earlier sweeps of the same tilt) and the tracker then holds 3
-scored sweeps older than the 12-minute cluster window. In the slowest case,
+scored sweeps older than the cluster window (12 minutes then, 13 now; the
+figures that follow are the same for both). In the slowest case,
 one low sweep per volume, that takes 45 minutes at 5-minute volumes, 56 at
 7-minute and 80 at 10-minute, so a 60-minute start could alert only near its
 end or not at all.
@@ -400,6 +417,25 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
 | 10 dBZ | 0.87 | 0.96 |
 | 15 dBZ | 0.92 | 0.98 |
 
+Cluster window, 12 minutes against 13. The 12-minute column is the first run
+(the previous version of the same result files); the code is otherwise the
+same, and a 12-minute rerun on the current code reproduced it exactly.
+
+| Measure | 12 minutes | 13 minutes |
+|---------|-----------:|-----------:|
+| Score threshold, KHDC / TMSY | 0.6939 / 0.7110 | 0.6934 / 0.7100 |
+| Alerts per hour on held-out days, KHDC / TMSY | 0.55 / 0.66 | 0.65 / 0.73 |
+| Held-out AUC, KHDC | 0.530 (0.492 to 0.570) | 0.531 (0.493 to 0.571) |
+| Held-out AUC, TMSY | 0.534 (0.499 to 0.567) | 0.532 (0.501 to 0.563) |
+| Alerts in the replay over all cached radar, both radars | 467 | 514 |
+| Flights with an alert at their path while airborne, either radar | 4 of 667 | 4 of 667 |
+| Same, held-out flights only | 3 of 280 | 3 of 280 |
+| Flights with an alert at their path in a control hour | 3 of 655 | 3 of 649 |
+
+The wider window removes the timing gap and raises about a tenth more alerts.
+It does not change how many flights are found. The sensitivity table above is
+from the 13-minute run; no entry moved by more than 0.002.
+
 ### Inference
 
 - **For a drone moving along the beam, the radar return is the limit, not the
@@ -415,8 +451,8 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
   that hovers or moves slowly is therefore excluded by the detector itself,
   however strong its return, and the sensitivity figures say nothing about it.
 - **KHDC's one favourable number is not reliable.** Its trained-model hit rate
-  is higher while airborne (likelihood ratio 1.73), but the per-flight paired
-  test is not significant (p = 0.19), its AUC interval includes chance, and at
+  is higher while airborne (likelihood ratio 1.67), but the per-flight paired
+  test is not significant (p = 0.20), its AUC interval includes chance, and at
   the city level the difference is 2 sweeps against 2. KHDC also sees only 760
   eligible gates, all at the near edge of the city.
 - **The KHDC sensitivity figures are too optimistic to use.** Most KHDC gates
@@ -425,11 +461,15 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
   why -10 dBZ scores as high as 0 dBZ.
 - **TMSY was looked at more than once.** Before the bounds were added its
   held-out AUC was 0.523 (0.496 to 0.549); a TMSY-only run with the bounds gave
-  0.540. Small differences between these runs should not be read as progress.
+  0.540. The 13-minute rebuild moved the lower end of its interval from 0.499
+  to 0.501, which is the same kind of difference: the window changes which
+  sweeps count as control, and at the city level TMSY still has no cluster at
+  any held-out flight path. Small differences between these runs should not
+  be read as progress.
 - **Alert volume is solved only by silence.** The first, fixed-rule monitor
   raised 52 to 77 alerts per hour and matched logged flights no better than
   chance (likelihood ratios 0.55 and 0.84 on 27 sampled flights). The current
-  one raises about 0.6 per hour because the threshold is high, not because it
+  one raises about 0.7 per hour because the threshold is high, not because it
   finds drones.
 
 ### What an alert reports
@@ -442,8 +482,8 @@ alert is also appended to `monitor/alerts.csv` in the data directory.
 
 Confidence is the share of the log's span with a logged flight launched within
 1 km of the spot, updated by the radar's held-out likelihood ratio only if
-that ratio's 95% interval excludes 1. Neither radar's does (KHDC 2.76,
-interval 0.35 to 8.93, from 2 sweeps against 2; TMSY 1.00), so the monitor
+that ratio's 95% interval excludes 1. Neither radar's does (KHDC 2.71,
+interval 0.35 to 8.87, from 2 sweeps against 2; TMSY 1.00), so the monitor
 applies a ratio of 1 on both and the confidence equals the base rate.
 
 On the log as cached on 2026-12-02 (742 flights, 2026-01-01 to 2026-11-05)

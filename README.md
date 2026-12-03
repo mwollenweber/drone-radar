@@ -60,7 +60,7 @@ radar beam to reach below 400 ft, and moving no faster than 20 m/s.
 
 **Read the confidence.** The held-out test in
 [REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
-detection on either radar. The monitor raises about 0.6 alerts per hour per
+detection on either radar. The monitor raises about 0.7 alerts per hour per
 radar, and almost none of them fall on a logged flight. Neither radar's
 held-out likelihood ratio is distinguishable from 1, so the confidence is the
 base rate of logged flights near the spot: at most 1.11% on the log as of
@@ -90,7 +90,7 @@ logged flights, and count the alerts and the flights they fall on:
 It needs the scans cached by the `model` step and writes
 `results/monitor_replay.json` and `results/monitor_replay_flights.csv`. A
 flight counts as alerted when an alert is raised within 750 m of its path
-while it is airborne; alerts in the 12 minutes after landing and in the
+while it is airborne; alerts in the 13 minutes after landing and in the
 control hour either side are counted separately. Read the held-out counts:
 training-day flights were used to fit the model and its threshold.
 
