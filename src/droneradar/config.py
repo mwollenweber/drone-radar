@@ -77,7 +77,11 @@ class RadarSite:
 
 KHDC = RadarSite("KHDC", 30.519, -90.407, 157 * FEET_TO_M, 0.95, 250.0, 0.100, 0.3)
 TMSY = RadarSite("TMSY", 29.9385, -90.3811, 99 * FEET_TO_M, 0.55, 150.0, 0.0533, 0.3)
-RADARS: dict[str, RadarSite] = {"KHDC": KHDC, "TMSY": TMSY}
+# Every radar the project knows. RADARS is the selection (`--radars`); rain is
+# still watched on all of these, since training holds detection on rain seen
+# by any radar.
+ALL_RADARS: dict[str, RadarSite] = {"KHDC": KHDC, "TMSY": TMSY}
+RADARS: dict[str, RadarSite] = dict(ALL_RADARS)
 
 # --- Flight sampling ----------------------------------------------------------
 MIN_FLIGHT_SECONDS = 600.0
@@ -159,6 +163,10 @@ CLUSTER_QUIET_MIN = 30.0
 CLUSTER_MAX_QUIET_HITS = 1
 CLUSTER_MIN_QUIET_SWEEPS = 3
 ALERT_REFRACTORY_MIN = 30.0
+# A gap longer than this between sweeps that can hold a hit starts the tracker
+# over, in the replay that calibrates the threshold and in the live monitor
+# alike. Gaps this long are also left out of the armed hours.
+TRACKER_RESET_GAP_S = 900.0
 ALERT_MAX_AGE_MIN = 30.0
 # History read on a fresh start. An alert needs BASELINE_MIN_SWEEPS earlier
 # sweeps for the per-gate baseline, then CLUSTER_MIN_QUIET_SWEEPS scored sweeps

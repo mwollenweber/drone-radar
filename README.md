@@ -69,7 +69,9 @@ and would change if the log or a rebuilt model did.
 
 Options: `--once` (process what is available and exit), `--interval SECONDS`,
 `--min-confidence P` and `--near-known-only` (filters on what is printed).
-`drone-radar --radars KHDC monitor` watches one radar.
+`drone-radar --radars KHDC monitor` scores one radar. The other is still
+downloaded and read for precipitation, because the model was calibrated with
+rain on either radar holding detection.
 
 The monitor keeps its own copy of the flight log in
 `data/monitor/flight_log.csv` and refreshes it once a day. If the number of

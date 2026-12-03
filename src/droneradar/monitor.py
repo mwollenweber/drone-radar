@@ -27,7 +27,7 @@ import requests
 
 from droneradar import config, geometry, radar
 from droneradar.flights import FlightLog, load_flight_log
-from droneradar.grids import FeatureStream, SectorCache, scan_volume, sweep_hits
+from droneradar.grids import FeatureStream, SectorCache, scan_volume, sweep_hits, volume_precip
 from droneradar.model import MODEL_FILE, Logistic, is_wet
 from droneradar.timeutil import iso_utc, nexrad_key_time
 from droneradar.tracking import Cluster, Tracker, load_boundary
@@ -430,6 +430,7 @@ class RadarState:
         cache: Sector grids and the gates that fit the flight envelope.
         armed: Whether the last scored sweep had enough history behind it for
             an alert to be possible.
+        previous: Time of the last sweep given to the tracker, Unix seconds.
     """
 
     def __init__(self, record: dict[str, Any], cache: SectorCache) -> None:
@@ -445,6 +446,7 @@ class RadarState:
         self.tracker = Tracker()
         self.cache = cache
         self.armed = False
+        self.previous = float("-inf")
 
     def clusters(self, grid: Any) -> list[Cluster]:
         """Score one sweep and return the clusters that are new enough to alert on.
@@ -453,7 +455,9 @@ class RadarState:
         city, within reach of a known launch site, and low enough for the
         beam to include the altitude ceiling. A sweep of a tilt with no such
         gate is left out of the tracker: it cannot hold a hit, so it must not
-        count as a sweep that saw a spot quiet.
+        count as a sweep that saw a spot quiet. A gap of more than
+        :data:`config.TRACKER_RESET_GAP_S` since the last such sweep starts
+        the tracker over, as the replay that calibrated the threshold does.
 
         Args:
             grid: The sweep on its sector grid.
@@ -467,6 +471,9 @@ class RadarState:
             return []
         sector, eligible = found
         features, usable = result
+        if grid.time - self.previous > config.TRACKER_RESET_GAP_S:
+            self.tracker = Tracker()
+        self.previous = grid.time
         hit = np.where(usable & eligible, self.model.score(features), 0.0) > self.threshold
         active = self.tracker.add(sweep_hits(grid, sector, hit))
         self.armed = self.tracker.armed(grid.time)
@@ -533,7 +540,8 @@ class Counts:
         alerts: Alerts printed.
         suppressed: Alerts held back by the confidence or known-site filter.
         withdrawn: Printed alerts later withdrawn because rain followed.
-        unscored: Volumes downloaded but not scored because scoring failed.
+        unscored: Volumes downloaded but not scored, or not checked for rain,
+            because they could not be read or scoring failed.
     """
 
     alerts: int = 0
@@ -549,7 +557,9 @@ class Monitor:
         """Load the boundary, flight log and trained model.
 
         Only radars that are both selected (:data:`config.RADARS`) and present
-        in the model file are monitored.
+        in the model file are scored. Every other radar in
+        :data:`config.ALL_RADARS` is still read for precipitation, because the
+        threshold was calibrated with rain from any radar holding detection.
 
         Args:
             data_dir: Cache directory; volumes are kept under ``monitor/``.
@@ -582,6 +592,7 @@ class Monitor:
             site_id: RadarState(self.calibration[site_id], self._sector_cache(site_id))
             for site_id in wanted
         }
+        self.rain_only = [site_id for site_id in config.ALL_RADARS if site_id not in self.states]
         self._check_sites()
         self.seen: set[str] = set()
         self.failures: dict[str, int] = {}
@@ -656,7 +667,7 @@ class Monitor:
         self._refresh_flight_log(now)
         since = now - timedelta(minutes=config.MONITOR_PRIME_MIN)
         queue: list[tuple[datetime, str, dict[str, Any]]] = []
-        for site_id in self.states:
+        for site_id in [*self.states, *self.rain_only]:
             try:
                 queue.extend(self._fresh(site_id, since, now))
             except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
@@ -686,7 +697,7 @@ class Monitor:
                 self.counts.unscored += 1
             self.latest[site_id] = started
             handled += 1
-        for site_id in self.states:
+        for site_id in [*self.states, *self.rain_only]:
             self._prune(site_id, now)
         self._forget(since, now)
         return handled
@@ -814,10 +825,24 @@ class Monitor:
         return dest
 
     def _score(self, site_id: str, dest: Path, now: datetime) -> None:
-        """Scan one downloaded volume, score it and print any new alerts."""
+        """Scan one downloaded volume, score it and print any new alerts.
+
+        A volume from a radar that is watched only for rain is measured for
+        precipitation and not scored. A volume that cannot be read is counted
+        in ``counts.unscored``.
+        """
+        if site_id not in self.states:
+            precip, error = volume_precip(str(dest), site_id)
+            if error:
+                log.warning("Could not read %s to check it for rain: %s", dest.name, error)
+                self.counts.unscored += 1
+            elif precip > config.PRECIP_AREA_FRACTION:
+                self._rain(dest.name, precip)
+            return
         grids, precip, error = scan_volume(str(dest), site_id, self.boundary)
         if error:
             log.warning("Could not read %s: %s", dest.name, error)
+            self.counts.unscored += 1
             return
         if precip > config.PRECIP_AREA_FRACTION:
             self._rain(dest.name, precip)

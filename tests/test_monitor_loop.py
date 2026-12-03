@@ -66,6 +66,7 @@ class Bucket:
         monkeypatch.setattr(radar, "list_day_live", self.list_day)
         monkeypatch.setattr(radar, "download", self.download)
         monkeypatch.setattr(monitor, "scan_volume", self.scan)
+        monkeypatch.setattr(monitor, "volume_precip", self.precip)
 
     def add(self, site, moment, sweeps=(), precip=0.0):
         """Publish a volume holding the given sweeps; returns its file name."""
@@ -97,6 +98,10 @@ class Bucket:
         """Return a volume's sweeps and precipitation, as ``grids.scan_volume`` does."""
         _, _, sweeps, precip = self.volumes[Path(path).name]
         return sweeps, precip, ""
+
+    def precip(self, path, _site_id):
+        """Return a volume's precipitation, as ``grids.volume_precip`` does."""
+        return self.volumes[Path(path).name][3], ""
 
 
 @pytest.fixture(name="dirs")
@@ -338,10 +343,58 @@ def test_monitor_follows_the_selected_radars(dirs, bucket, monkeypatch):
     monkeypatch.setattr(config, "RADARS", {"KHDC": config.KHDC})
     watcher = monitor.Monitor(*dirs)  # the model file holds KHDC and TMSY
     assert list(watcher.states) == ["KHDC"]
+    assert watcher.rain_only == ["TMSY"]
     bucket.add("KHDC", NOW - timedelta(minutes=5), [])
     bucket.add("TMSY", NOW - timedelta(minutes=5), [])
+    assert watcher.poll(NOW) == 2
+    assert bucket.listed == {"KHDC", "TMSY"}
+    assert "TMSY" not in watcher.status(2, 120.0).split("newest: ", 1)[1].split(";", 1)[0]
+
+
+def test_rain_on_an_unselected_radar_still_holds_the_selected_one(dirs, bucket, monkeypatch):
+    monkeypatch.setattr(config, "RADARS", {"KHDC": config.KHDC})
+    dry = monitor.Monitor(*dirs)
+    _fill(bucket, _eligible_cell(dry, "KHDC"), site="KHDC")
+    dry.poll(NOW)
+    assert dry.counts.alerts == 1
+    bucket.add("TMSY", NOW - timedelta(minutes=20), [], precip=0.5)
+    wet = monitor.Monitor(*dirs)
+    wet.poll(NOW)
+    assert wet.counts.alerts == 0
+    assert wet.rain.covers(NOW.timestamp())
+
+
+def test_unreadable_volume_counts_as_unscored(dirs, bucket, monkeypatch, caplog):
+    watcher = monitor.Monitor(*dirs)
+    bucket.add("TMSY", NOW - timedelta(minutes=5), [])
+    monkeypatch.setattr(monitor, "scan_volume", lambda *_args: ([], float("nan"), "OSError: bad"))
+    poll = watcher.poll
+    monkeypatch.setattr(watcher, "poll", lambda _now: poll(NOW))
+    with caplog.at_level(logging.WARNING), pytest.raises(RuntimeError, match="1 volume"):
+        watcher.watch(0.0, once=True)
+    assert watcher.counts.unscored == 1
+    assert "Could not read" in caplog.text
+
+
+def test_unreadable_rain_only_volume_counts_as_unscored(dirs, bucket, monkeypatch):
+    monkeypatch.setattr(config, "RADARS", {"KHDC": config.KHDC})
+    watcher = monitor.Monitor(*dirs)
+    bucket.add("TMSY", NOW - timedelta(minutes=5), [])
+    monkeypatch.setattr(monitor, "volume_precip", lambda *_args: (float("nan"), "OSError: bad"))
     assert watcher.poll(NOW) == 1
-    assert bucket.listed == {"KHDC"}
+    assert watcher.counts.unscored == 1
+
+
+def test_gap_in_the_sweeps_starts_the_tracker_over_as_the_replay_does(dirs):
+    watcher = monitor.Monitor(*dirs)
+    state = watcher.states["TMSY"]
+    for minute in range(0, 60, 5):
+        state.clusters(_sweep(NOW + timedelta(minutes=minute)))
+    assert state.armed
+    gap = config.TRACKER_RESET_GAP_S / 60.0 + 5.0
+    state.clusters(_sweep(NOW + timedelta(minutes=55 + gap)))
+    assert not state.armed
+    assert len(state.tracker._sweeps) == 1
 
 
 def test_monitor_needs_a_model_for_a_selected_radar(dirs, monkeypatch):

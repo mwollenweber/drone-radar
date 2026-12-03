@@ -184,6 +184,30 @@ def scan_volume(
     return sorted(grids, key=lambda item: item.time), precip, ""
 
 
+def volume_precip(path: str, site_id: str) -> tuple[float, str]:
+    """Measure only the precipitation over the city in one volume.
+
+    Used for radars that are watched for rain but not scored, so any radar in
+    :data:`config.ALL_RADARS` is accepted, selected or not.
+
+    Args:
+        path: Local path of the Level II file.
+        site_id: Radar identifier.
+
+    Returns:
+        The precipitation area fraction, measured as :func:`scan_volume` does,
+        and an error message (empty if the volume was read).
+    """
+    import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    try:
+        volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
+        site = config.ALL_RADARS[site_id]
+        return float(precip_measure(volume, site)["precip_fraction"]), ""
+    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+        return float("nan"), f"{type(exc).__name__}: {exc}"
+
+
 def stored_precip(dest: Path, then: str = "scanning the volume again") -> float | None:
     """Read the precipitation fraction of a stored scan.
 

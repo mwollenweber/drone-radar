@@ -49,7 +49,6 @@ log = logging.getLogger(__name__)
 
 MODEL_FILE = "monitor_model.json"
 FLIGHTS_FILE = "model_flights.csv"
-_GAP_S = 900.0
 
 # One entry per replayed sweep: its time, whether the tracker was armed, the
 # active clusters and the clusters newly alerted on.
@@ -659,7 +658,7 @@ def replay_city(
         if found is None or not found[1].any():
             continue  # no gate that could hold a hit: not a sweep that saw a spot quiet
         sector, eligible = found
-        if grid.time - previous > _GAP_S:
+        if grid.time - previous > config.TRACKER_RESET_GAP_S:
             trackers = {threshold: Tracker() for threshold in thresholds}
         previous = grid.time
         scores = np.where(usable & eligible, model.score(features), 0.0)
@@ -689,7 +688,8 @@ def alert_totals(timeline: Timeline, dates: set[Any] | None = None) -> tuple[int
         if armed and (dates is None or datetime.fromtimestamp(moment, LOCAL_TZ).date() in dates)
     ]
     gaps = np.diff(np.array([moment for moment, _ in kept]))
-    return sum(alerts for _, alerts in kept), float(gaps[gaps <= _GAP_S].sum() / 3600.0)
+    armed_s = gaps[gaps <= config.TRACKER_RESET_GAP_S].sum()
+    return sum(alerts for _, alerts in kept), float(armed_s / 3600.0)
 
 
 def alert_rate(timeline: Timeline, dates: set[Any]) -> float:
