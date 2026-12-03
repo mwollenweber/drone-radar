@@ -92,7 +92,9 @@ It needs the scans cached by the `model` step and writes
 flight counts as alerted when an alert is raised within 750 m of its path
 while it is airborne; alerts in the 13 minutes after landing and in the
 control hour either side are counted separately. Read the held-out counts:
-training-day flights were used to fit the model and its threshold.
+training-day flights were used to fit the model and its threshold. Which days
+were training days is read from the model file, so the replay needs a model
+file written by the current `model` step.
 
 ### Rebuilding the model
 

@@ -365,12 +365,20 @@ def test_flight_measures_and_envelope_summary():
     path = [np.array([[-90.07, 29.95], [-90.07 + east, 29.95], [-90.07, 29.95]])]
     measures = envelope.flight_measures(path, 200.0, log_model)
     assert measures["max_from_launch_m"] == pytest.approx(1000.0, rel=0.01)
+    assert not measures["launch_logged"]
+    # The stored path can begin anywhere along the route: measure from the logged takeoff.
+    logged = envelope.flight_measures(path, 200.0, log_model, (29.95, -90.07 - east))
+    assert logged["max_from_launch_m"] == pytest.approx(2000.0, rel=0.01)
+    assert logged["launch_logged"]
+    unlogged = envelope.flight_measures(path, 200.0, log_model, (np.nan, np.nan))
+    assert unlogged["max_from_launch_m"] == pytest.approx(1000.0, rel=0.01)
     assert measures["max_from_known_site_m"] == pytest.approx(1000.0, rel=0.01)
     assert measures["average_speed_m_s"] == pytest.approx(10.0, rel=0.01)
     assert measures["longest_step_m"] == pytest.approx(1000.0, rel=0.01)
-    record = envelope.summarise(pd.DataFrame([measures, measures]))
+    record = envelope.summarise(pd.DataFrame([measures, logged]))
     assert record["flights"] == 2
-    assert record["max_from_launch_m"]["p100"] == pytest.approx(1000.0, rel=0.01)
+    assert record["flights_with_logged_launch"] == 1
+    assert record["max_from_launch_m"]["p100"] == pytest.approx(2000.0, rel=0.01)
     assert record["share_of_flights_within_site_distance"] == 1.0
     assert record["bounds"]["max_altitude_m"] == pytest.approx(121.92)
     assert record["bounds"]["max_speed_m_s"] == 20.0
@@ -422,15 +430,95 @@ def test_scan_all_scans_only_the_selected_radars(tmp_path, monkeypatch):
 
 
 def test_trainable_needs_training_and_held_out_flights():
-    def bags(train, period):
-        return pd.DataFrame({"train": train, "period": period})
+    def bags(train, period, gates=None):
+        gates = gates or [6] * len(train)
+        ends = np.cumsum(gates)
+        frame = {"train": train, "period": period, "row_start": ends - gates, "row_end": ends}
+        return pd.DataFrame(frame)
 
     assert not model.trainable(pd.DataFrame())
     assert not model.trainable(bags([True, True], ["control", "during"]))
     assert not model.trainable(bags([False], ["control"]))
-    assert model.trainable(bags([True, False], ["control", "during"]))
+    assert model.trainable(bags([True, True, False], ["control", "during", "during"]))
     # No control sweep on a training day leaves no false-alarm threshold to take.
     assert not model.trainable(bags([True, False], ["during", "control"]))
+    # Training bags without a usable gate leave nothing to fit the model on.
+    periods = ["control", "during", "during"]
+    assert not model.trainable(bags([True, True, False], periods, [6, 0, 6]))
+    assert not model.trainable(bags([True, True, False], periods, [0, 6, 6]))
+
+
+@pytest.mark.filterwarnings("ignore:All-NaN slice")
+def test_evaluate_path_survives_held_out_flights_with_one_period():
+    rng = np.random.default_rng(3)
+    periods = [("a", True, "during"), ("a", True, "control"), ("b", False, "during")]
+    bags = pd.DataFrame(
+        [
+            {
+                "flight_id": flight,
+                "train": train,
+                "period": period,
+                "time": float(i),
+                "row_start": 6 * i,
+                "row_end": 6 * (i + 1),
+                "strict_hit": False,
+            }
+            for i, (flight, train, period) in enumerate(periods)
+        ]
+    )
+    rows = rng.normal(0.0, 1.0, (18, len(grids.FEATURE_NAMES)))
+    assert model.trainable(bags)
+    _, record, _ = model.evaluate_path(bags, rows)
+    assert not record["test_mean_score"]
+    assert record["test_flights"] == 1
+
+
+def test_write_flight_table_keeps_the_rows_of_carried_radars(tmp_path):
+    path = tmp_path / model.FLIGHTS_FILE
+
+    def table(site, hits):
+        return pd.DataFrame({"flight_id": ["a", "b"], "model_hit_during": hits, "site": site})
+
+    model.write_flight_table(path, [table("KHDC", [1.0, 0.0]), table("TMSY", [0.0, 0.0])], [])
+    model.write_flight_table(path, [table("TMSY", [2.0, 2.0])], ["KHDC"])
+    stored = pd.read_csv(path)
+    assert stored["site"].tolist() == ["KHDC", "KHDC", "TMSY", "TMSY"]
+    assert stored["model_hit_during"].tolist() == [1, 0, 2, 2]
+    # A radar trained again replaces its own rows, and one no longer carried is dropped.
+    model.write_flight_table(path, [table("TMSY", [3.0, 3.0])], [])
+    assert pd.read_csv(path)["site"].tolist() == ["TMSY", "TMSY"]
+
+
+def test_replay_city_leaves_out_a_tilt_with_no_gate_in_the_envelope(monkeypatch):
+    shape = (4, 5)
+    features = np.zeros((*shape, len(grids.FEATURE_NAMES)))
+    eligible = {0.3: np.ones(shape, bool), 1.0: np.zeros(shape, bool)}
+
+    def sweeps(*_args):
+        for minute in range(0, 60, 3):
+            tilt = 0.3 if minute % 6 == 0 else 1.0
+            yield _grid(minute, tilt=tilt, shape=shape), features, np.ones(shape, bool), None
+
+    class Cache:  # pylint: disable=too-few-public-methods
+        """Eligible gates on the low tilt only."""
+
+        def __init__(self, *_args):
+            pass
+
+        def get(self, tilt, _shape):
+            sector = SimpleNamespace(lat=np.zeros(shape), lon=np.zeros(shape))
+            return sector, eligible[tilt]
+
+    monkeypatch.setattr(model, "iter_sweeps", sweeps)
+    monkeypatch.setattr(model, "SectorCache", Cache)
+    data = SimpleNamespace(boundary=[], sites=None, wet_starts=None)
+    fitted = model.Logistic(np.zeros(6), np.ones(6), np.zeros(6), 0.0)
+    timeline = model.replay_city("TMSY", Path("."), [], data, fitted, thresholds=[0.9])[0.9]
+    # Ten low sweeps and ten of the tilt that cannot hold a hit: only the low ones count.
+    assert [moment for moment, _, _, _ in timeline] == [m * 60.0 for m in range(0, 60, 6)]
+    # The first is armed once three low sweeps have aged past the cluster window.
+    first_armed = next(moment for moment, armed, _, _ in timeline if armed)
+    assert first_armed == 30 * 60.0
 
 
 def test_write_model_file_keeps_radars_this_run_did_not_train(tmp_path):

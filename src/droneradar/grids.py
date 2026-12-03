@@ -184,17 +184,23 @@ def scan_volume(
     return sorted(grids, key=lambda item: item.time), precip, ""
 
 
-def stored_precip(dest: Path) -> float | None:
-    """Read the precipitation fraction of a stored scan; None if it cannot be read."""
+def stored_precip(dest: Path, then: str = "scanning the volume again") -> float | None:
+    """Read the precipitation fraction of a stored scan.
+
+    Args:
+        dest: ``.npz`` path.
+        then: What the caller does about a scan that cannot be read, for the
+            warning.
+
+    Returns:
+        The fraction, or None if the scan cannot be read.
+    """
     try:
         with np.load(dest) as archive:
             return float(archive["precip"])
     except (OSError, ValueError, TypeError, KeyError, EOFError, zipfile.BadZipFile) as exc:
         log.warning(
-            "Stored scan %s is unreadable (%s: %s); scanning the volume again",
-            dest.name,
-            type(exc).__name__,
-            exc,
+            "Stored scan %s is unreadable (%s: %s); %s", dest.name, type(exc).__name__, exc, then
         )
         return None
 
@@ -294,7 +300,7 @@ def collect_wet_starts(scan_dir: Path, scanned: pd.DataFrame) -> np.ndarray:
         if site_dir.name in this_run:
             continue
         for path in sorted(site_dir.glob("*.npz")):
-            precip = stored_precip(path)
+            precip = stored_precip(path, "it cannot hold detection for rain")
             if precip is not None and precip > config.PRECIP_AREA_FRACTION:
                 wet.add(path.name.removesuffix(".npz"))
     return np.sort(np.array([nexrad_key_time(name).timestamp() for name in wet], dtype=float))

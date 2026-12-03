@@ -451,7 +451,9 @@ class RadarState:
 
         Only gates that fit the flight envelope can produce a hit: over the
         city, within reach of a known launch site, and low enough for the
-        beam to include the altitude ceiling.
+        beam to include the altitude ceiling. A sweep of a tilt with no such
+        gate is left out of the tracker: it cannot hold a hit, so it must not
+        count as a sweep that saw a spot quiet.
 
         Args:
             grid: The sweep on its sector grid.
@@ -461,7 +463,7 @@ class RadarState:
         """
         result = self.stream.push(grid)
         found = self.cache.get(grid.tilt, grid.refl.shape)
-        if result is None or found is None:
+        if result is None or found is None or not found[1].any():
             return []
         sector, eligible = found
         features, usable = result
@@ -686,7 +688,19 @@ class Monitor:
             handled += 1
         for site_id in self.states:
             self._prune(site_id, now)
+        self._forget(since, now)
         return handled
+
+    def _forget(self, since: datetime, now: datetime) -> None:
+        """Drop the volume keys and alert records that can no longer matter.
+
+        A volume older than the priming period is never listed as fresh again,
+        and an alert older than the retention period is past any rain hold
+        that could still withdraw it.
+        """
+        self.seen = {key for key in self.seen if nexrad_key_time(key) >= since}
+        horizon = now.timestamp() - config.MONITOR_RETAIN_MIN * 60.0
+        self.recent = [item for item in self.recent if item[0] >= horizon]
 
     def status(self, handled: int, interval_s: float) -> str:
         """Describe where the monitor stands after a poll.

@@ -273,9 +273,10 @@ These are interpretations. None was tested directly.
 
 ## Full-log retest and live monitor
 
-Added 2026-12-02 after the experiment above. Run: 2026-12-03T05:06:34Z, with
-the cluster window at 13 minutes. The first run, 2026-12-02T19:06:37Z, used 12;
-see the last point under [What changed](#what-changed).
+Added 2026-12-02 after the experiment above. Run: 2026-12-03T13:25:24Z, with
+the cluster window at 13 minutes and the tracker counting only sweeps that can
+hold a hit. The first run, 2026-12-02T19:06:37Z, used 12 minutes and counted
+every sweep; see the last two points under [What changed](#what-changed).
 
 **Still no usable detection.** With every logged flight ingested, a trained
 model, rain excluded and detections confined to where and how NOPD drones can
@@ -321,6 +322,21 @@ held-out days almost none of its alerts fell on a logged flight.
   step. The wider window does not help short flights: where TMSY sweeps low
   once every 6 minutes, a flight under about 12 minutes spans two low sweeps
   and cannot raise an alert at either width.
+- **Sweeps that cannot hold a hit no longer count, after a code review.** The
+  second tilt of both radars has no gate inside the flight envelope, but its
+  sweeps were still passed to the cluster tracker as sweeps with no hits. They
+  counted toward the 3 sweeps that must have seen a spot quiet before an alert
+  is possible, toward the "hits on 3 of 5 sweeps" in an alert, and toward the
+  sweep totals in the tables below. They are now left out, in the monitor, the
+  threshold calibration and the replay, and the model was rebuilt. The
+  thresholds did not move and the replay raised 510 alerts where it raised
+  514. The sweep totals fall by a third on KHDC and a half on TMSY, because
+  they now count only sweeps in which a cluster was possible; the 13-minute
+  figures from before this change are kept beside the 12-minute ones for
+  comparison. The same review found that the replay worked out the training
+  days again from the flight list. The model file now records them and the
+  replay reads them from there, so a log that has grown since the model was
+  built cannot move a training day into the held-out counts.
 
 ### Flight envelope
 
@@ -335,8 +351,11 @@ ArcGIS paths are longitude and latitude only).
 
 Measured from the 769 logged paths (`results/flight_envelope.json`):
 
-- Farthest point from launch: median 355 m, 95th percentile 1,539 m,
-  maximum 3,249 m.
+- Farthest point from launch: median 326 m, 95th percentile 1,539 m,
+  maximum 3,249 m. Launch is the logged takeoff point for the 607 flights that
+  have one and the first stored path point for the other 162. A path's parts
+  are not stored in flight order, so its first point is often along the route
+  and not at the start.
 - Average ground speed: median 1.2 m/s, maximum 12.9 m/s.
 - 98.3% of flights stay entirely within 3,250 m of one of the 28 known launch
   sites (100 m cells with at least 3 logged launches). The rest launched from
@@ -384,8 +403,8 @@ The monitor, city-wide, on held-out days:
 
 | Radar | Alerts per hour | Sweeps with a cluster at a logged path, airborne | Same, control hour |
 |-------|----------------:|-------------------------------------------------:|-------------------:|
-| KHDC | 0.65 | 2 of 1,247 | 2 of 5,101 |
-| TMSY | 0.73 | 0 of 1,116 | 0 of 3,557 |
+| KHDC | 0.65 | 2 of 818 | 2 of 3,346 |
+| TMSY | 0.74 | 0 of 571 | 0 of 1,764 |
 
 A cluster counts as "at a logged path" within 750 m of it.
 
@@ -417,24 +436,30 @@ airborne sweep, the model refitted and re-tested (`results/model_sensitivity.jso
 | 10 dBZ | 0.87 | 0.96 |
 | 15 dBZ | 0.92 | 0.98 |
 
-Cluster window, 12 minutes against 13. The 12-minute column is the first run
-(the previous version of the same result files); the code is otherwise the
-same, and a 12-minute rerun on the current code reproduced it exactly.
+Cluster window, 12 minutes against 13, and the current run. The 12-minute
+column is the first run. The 13-minute column is the run of
+2026-12-03T05:06:34Z, on the same code as the first: a 12-minute rerun on that
+code reproduced the first run exactly. The last column is the current result
+files, in which the tracker also leaves out the sweeps that cannot hold a hit.
 
-| Measure | 12 minutes | 13 minutes |
-|---------|-----------:|-----------:|
-| Score threshold, KHDC / TMSY | 0.6939 / 0.7110 | 0.6934 / 0.7100 |
-| Alerts per hour on held-out days, KHDC / TMSY | 0.55 / 0.66 | 0.65 / 0.73 |
-| Held-out AUC, KHDC | 0.530 (0.492 to 0.570) | 0.531 (0.493 to 0.571) |
-| Held-out AUC, TMSY | 0.534 (0.499 to 0.567) | 0.532 (0.501 to 0.563) |
-| Alerts in the replay over all cached radar, both radars | 467 | 514 |
-| Flights with an alert at their path while airborne, either radar | 4 of 667 | 4 of 667 |
-| Same, held-out flights only | 3 of 280 | 3 of 280 |
-| Flights with an alert at their path in a control hour | 3 of 655 | 3 of 649 |
+| Measure | 12 minutes | 13 minutes | 13 minutes, current |
+|---------|-----------:|-----------:|--------------------:|
+| Score threshold, KHDC / TMSY | 0.6939 / 0.7110 | 0.6934 / 0.7100 | 0.6934 / 0.7100 |
+| Alerts per hour on held-out days, KHDC / TMSY | 0.55 / 0.66 | 0.65 / 0.73 | 0.65 / 0.74 |
+| Held-out AUC, KHDC | 0.530 (0.492 to 0.570) | 0.531 (0.493 to 0.571) | 0.531 (0.493 to 0.571) |
+| Held-out AUC, TMSY | 0.534 (0.499 to 0.567) | 0.532 (0.501 to 0.563) | 0.532 (0.501 to 0.563) |
+| Alerts in the replay over all cached radar, both radars | 467 | 514 | 510 |
+| Flights with an alert at their path while airborne, either radar | 4 of 667 | 4 of 667 | 4 of 659 |
+| Same, held-out flights only | 3 of 280 | 3 of 280 | 3 of 278 |
+| Flights with an alert at their path in a control hour | 3 of 655 | 3 of 649 | 3 of 646 |
 
 The wider window removes the timing gap and raises about a tenth more alerts.
-It does not change how many flights are found. The sensitivity table above is
-from the 13-minute run; no entry moved by more than 0.002.
+Leaving out the sweeps that cannot hold a hit changes almost nothing but the
+denominators: 8 fewer flights have a sweep on which the tracker was armed
+while they were airborne. Neither change alters how many flights are found.
+The sensitivity table above is from the 13-minute run, where no entry moved
+by more than 0.002. It was not run again for the current column, because that
+step does not use the tracker.
 
 ### Inference
 
@@ -483,7 +508,7 @@ alert is also appended to `monitor/alerts.csv` in the data directory.
 Confidence is the share of the log's span with a logged flight launched within
 1 km of the spot, updated by the radar's held-out likelihood ratio only if
 that ratio's 95% interval excludes 1. Neither radar's does (KHDC 2.71,
-interval 0.35 to 8.87, from 2 sweeps against 2; TMSY 1.00), so the monitor
+interval 0.35 to 9.05, from 2 sweeps against 2; TMSY 1.00), so the monitor
 applies a ratio of 1 on both and the confidence equals the base rate.
 
 On the log as cached on 2026-12-02 (742 flights, 2026-01-01 to 2026-11-05)

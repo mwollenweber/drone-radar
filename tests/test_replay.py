@@ -140,9 +140,33 @@ def test_cached_volumes_lists_scans_and_finds_the_wet_ones(tmp_path):
     assert replay.cached_volumes(tmp_path, "KHDC") == ([], [])
 
 
-def _model_file(results_dir):
+def test_cached_volumes_leaves_out_a_scan_it_cannot_read(tmp_path, caplog):
+    _scan(tmp_path / "TMSY" / "TMSY20260102_030405_V08.npz", 0.0)
+    (tmp_path / "TMSY" / "TMSY20260102_031005_V08.npz").write_bytes(b"cut short")
+    np.savez_compressed(tmp_path / "TMSY" / "TMSY20260102_031605_V08.npz", time=np.array([]))
+    names, wet_starts = replay.cached_volumes(tmp_path, "TMSY")
+    assert names == ["TMSY20260102_030405_V08"]
+    assert not wet_starts
+    assert caplog.text.count("leaving it out of the replay") == 2
+
+
+def test_model_split_uses_the_training_days_the_model_recorded():
+    data = _dataset()
+    # The model was fitted on the second day, whatever the flight list now implies.
+    split = replay.model_split(data, {"train_dates": ["2026-01-02"]}, "TMSY")
+    assert split.flights["train"].tolist() == [False, True]
+    assert data.flights["train"].tolist() == [True, False]
+    # A day the model never saw is held out.
+    assert not replay.model_split(data, {"train_dates": []}, "TMSY").flights["train"].any()
+    with pytest.raises(RuntimeError, match="does not record its training days"):
+        replay.model_split(data, {"threshold": 0.7}, "TMSY")
+
+
+def _model_file(results_dir, **extra):
     record = {
         "threshold": 0.7,
+        "train_dates": ["2026-01-01"],
+        **extra,
         "model": {
             "features": ["z"],
             "mean": [0.0],
@@ -189,3 +213,18 @@ def test_run_needs_a_model_file_and_cached_scans(tmp_path):
     _model_file(tmp_path / "results")
     with pytest.raises(RuntimeError, match="no cached scans"):
         replay.run(tmp_path / "data", tmp_path / "results")
+
+
+def test_run_takes_the_split_from_the_model_file(tmp_path, monkeypatch):
+    data_dir, results_dir = tmp_path / "data", tmp_path / "results"
+    _model_file(results_dir, train_dates=["2026-01-02"])
+    _scan(data_dir / "scan" / "TMSY" / "TMSY20260102_030405_V08.npz", 0.0)
+    monkeypatch.setattr(replay, "load_dataset", lambda _: (_dataset(), None))
+    monkeypatch.setattr(replay, "replay_city", lambda *_, thresholds: {thresholds[0]: _timeline()})
+    replay.run(data_dir, results_dir)
+    output = json.loads((results_dir / replay.REPLAY_FILE).read_text())
+    # Flight a, the one with the alert, is on a day this model did not train on.
+    assert output["radars"]["TMSY"]["held_out_flights"]["flights_alerted_airborne"] == 1
+    assert output["either_radar"]["training_flights"]["flights_alerted_airborne"] == 0
+    flights = pd.read_csv(results_dir / replay.REPLAY_FLIGHTS_FILE)
+    assert flights["train"].tolist() == [False, True]

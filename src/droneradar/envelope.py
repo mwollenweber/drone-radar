@@ -31,21 +31,33 @@ SOURCES = {
 }
 
 
-def flight_measures(parts: list[np.ndarray], duration_s: float, log_model: FlightLog) -> dict:
+def flight_measures(
+    parts: list[np.ndarray],
+    duration_s: float,
+    log_model: FlightLog,
+    launch: tuple[float, float] | None = None,
+) -> dict:
     """Measure one flight's speed and reach from its path.
 
     Args:
         parts: Polyline parts, each an ``(n, 2)`` array of ``lon, lat``.
         duration_s: Logged flight duration, seconds.
         log_model: Flight log summary, for the known launch sites.
+        launch: Logged takeoff latitude and longitude. A path's parts are not
+            stored in flight order, so its first point is often somewhere
+            along the route; it is used only when the log gives no takeoff
+            point.
 
     Returns:
         Average ground speed, the longest and 99th-percentile step between
-        consecutive path points, the farthest point from the path's start, and
-        the farthest point from any known launch site.
+        consecutive path points, the farthest point from the launch point,
+        whether that point came from the log, and the farthest point from any
+        known launch site.
     """
     lon = np.concatenate([part[:, 0] for part in parts])
     lat = np.concatenate([part[:, 1] for part in parts])
+    logged = launch is not None and bool(np.isfinite(launch).all())
+    start = launch if logged else (lat[0], lon[0])
     steps = [
         np.asarray(_GEOD.inv(part[:-1, 0], part[:-1, 1], part[1:, 0], part[1:, 1])[2])
         for part in parts
@@ -60,7 +72,8 @@ def flight_measures(parts: list[np.ndarray], duration_s: float, log_model: Fligh
         "average_speed_m_s": length / duration_s if duration_s > 0 else np.nan,
         "longest_step_m": float(step.max()),
         "p99_step_m": float(np.quantile(step, 0.99)),
-        "max_from_launch_m": float(geometry.local_distance_m(lat[0], lon[0], lat, lon).max()),
+        "max_from_launch_m": float(geometry.local_distance_m(*start, lat, lon).max()),
+        "launch_logged": logged,
         "max_from_known_site_m": float(to_site.max()),
     }
 
@@ -72,13 +85,15 @@ def summarise(table: pd.DataFrame) -> dict[str, Any]:
         table: One row per flight from :func:`flight_measures`.
 
     Returns:
-        Quantiles of each measure, the share of flights that stay within the
+        Quantiles of each measure, how many flights had a logged takeoff
+        point to measure from, the share of flights that stay within the
         configured distance of a known launch site, and the bounds in force.
     """
     record: dict[str, Any] = {"flights": len(table)}
     for column in ("average_speed_m_s", "p99_step_m", "max_from_launch_m", "max_from_known_site_m"):
         values = table[column].dropna()
         record[column] = {f"p{round(q * 100)}": float(np.quantile(values, q)) for q in _QUANTILES}
+    record["flights_with_logged_launch"] = int(table["launch_logged"].sum())
     record["share_of_flights_within_site_distance"] = float(
         (table["max_from_known_site_m"] <= config.MAX_SITE_DISTANCE_M).mean()
     )
@@ -103,7 +118,12 @@ def run(data_dir: Path, results_dir: Path) -> None:
     paths = load_paths(data_dir)
     log_model = FlightLog(load_frame(flights_dir / "socrata.csv"))
     rows = [
-        flight_measures(paths[flight.flight_id], flight.duration_s, log_model)
+        flight_measures(
+            paths[flight.flight_id],
+            flight.duration_s,
+            log_model,
+            (getattr(flight, "latitude", np.nan), getattr(flight, "longitude", np.nan)),
+        )
         for flight in sample.itertuples()
         if paths.get(flight.flight_id)
     ]

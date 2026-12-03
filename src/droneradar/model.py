@@ -48,6 +48,7 @@ os.environ.setdefault("PYART_QUIET", "1")
 log = logging.getLogger(__name__)
 
 MODEL_FILE = "monitor_model.json"
+FLIGHTS_FILE = "model_flights.csv"
 _GAP_S = 900.0
 
 # One entry per replayed sweep: its time, whether the tracker was armed, the
@@ -558,7 +559,8 @@ def evaluate_path(
     )
     bags = bags.assign(model_hit=bags["score"] > threshold)
     test = bags[~bags["train"]]
-    means = test.groupby(["flight_id", "period"])["score"].mean().unstack("period").dropna()
+    means = test.groupby(["flight_id", "period"])["score"].mean().unstack("period")
+    means = means.reindex(columns=["during", "control"]).dropna()
     record = {
         "train_flights": int(train["flight_id"].nunique()),
         "test_flights": int(test["flight_id"].nunique()),
@@ -643,9 +645,9 @@ def replay_city(
         thresholds: Score thresholds to run side by side.
 
     Returns:
-        For each score threshold, one entry per sweep: its time, whether the
-        tracker was armed, the active clusters and the clusters newly alerted
-        on.
+        For each score threshold, one entry per sweep that has a gate inside
+        the flight envelope: its time, whether the tracker was armed, the
+        active clusters and the clusters newly alerted on.
     """
     site = config.RADARS[site_id]
     cache = SectorCache(site, data.boundary, data.sites)
@@ -654,8 +656,8 @@ def replay_city(
     previous = 0.0
     for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
         found = cache.get(grid.tilt, grid.refl.shape)
-        if found is None:
-            continue
+        if found is None or not found[1].any():
+            continue  # no gate that could hold a hit: not a sweep that saw a spot quiet
         sector, eligible = found
         if grid.time - previous > _GAP_S:
             trackers = {threshold: Tracker() for threshold in thresholds}
@@ -811,15 +813,16 @@ def trainable(bags: pd.DataFrame) -> bool:
         bags: Output of :func:`collect_bags`.
 
     Returns:
-        True if the bags include training flights and held-out flights, and
-        the training flights include control sweeps, which the path-level
-        threshold is taken from.
+        True if the bags include held-out flights, and the training flights
+        have usable gates both while airborne and in control sweeps: the model
+        is fitted on both and the path-level threshold comes from the latter.
     """
     if bags.empty:
         return False
     train = bags["train"].astype(bool)
-    has_control = bool((train & (bags["period"] == "control")).any())
-    return bool(train.any()) and not bool(train.all()) and has_control
+    gates = bags["row_end"] - bags["row_start"]
+    fits = all(gates[train & (bags["period"] == p)].sum() > 0 for p in ("during", "control"))
+    return fits and not bool(train.all())
 
 
 def write_model_file(path: Path, output: dict[str, Any]) -> list[str]:
@@ -847,6 +850,15 @@ def write_model_file(path: Path, output: dict[str, Any]) -> list[str]:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(merged, indent=2), encoding="utf-8")
     return sorted(carried)
+
+
+def write_flight_table(path: Path, tables: list[pd.DataFrame], carried: list[str]) -> None:
+    """Write the per-flight counts, keeping carried radars' rows as the model file does."""
+    table = pd.concat(tables)
+    if carried and path.exists():
+        earlier = pd.read_csv(path)
+        table = pd.concat([earlier[earlier["site"].isin(carried)], table])
+    table.to_csv(path, index=False, float_format="%.0f")
 
 
 def run(data_dir: Path, results_dir: Path) -> None:
@@ -917,6 +929,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
                     f"{tilt:.1f}": SectorCache(site, data.boundary, data.sites).coverage(tilt)
                     for tilt in config.LOWEST_TILTS[site_id]
                 },
+                "train_dates": sorted(day.isoformat() for day in train_dates),  # for replay
                 "threshold": threshold,
                 "threshold_within_budget": within_budget,
                 "train_alerts_per_hour_by_threshold": {f"{t:.5f}": rates[t] for t in rates},
@@ -940,10 +953,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
             "/".join(carried),
             MODEL_FILE,
         )
-    if tables:
-        pd.concat(tables).to_csv(
-            results_dir / "model_flights.csv", index=False, float_format="%.0f"
-        )
+    write_flight_table(results_dir / FLIGHTS_FILE, tables, carried)
 
 
 def run_sensitivity(data_dir: Path, results_dir: Path) -> None:

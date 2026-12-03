@@ -173,6 +173,36 @@ def test_fresh_start_alerts_on_a_new_persistent_echo(dirs, bucket, capsys):
     assert watcher.poll(NOW + timedelta(minutes=2)) == 0
 
 
+def test_poll_forgets_volume_keys_and_alerts_it_no_longer_needs(dirs, bucket):
+    watcher = monitor.Monitor(*dirs)
+    _fill(bucket, _eligible_cell(watcher))
+    watcher.poll(NOW)
+    assert len(watcher.seen) == 24
+    assert len(watcher.recent) == 1
+    later = NOW + timedelta(minutes=config.MONITOR_PRIME_MIN - 30)
+    assert watcher.poll(later) == 0
+    # Only volumes inside the priming period can be listed as fresh again.
+    assert len(watcher.seen) == 7
+    assert len(watcher.recent) == 1
+    watcher.poll(NOW + timedelta(minutes=config.MONITOR_RETAIN_MIN + 1))
+    assert not watcher.seen
+    assert not watcher.recent
+
+
+def test_sweep_with_no_gate_in_the_envelope_stays_out_of_the_tracker(dirs):
+    watcher = monitor.Monitor(*dirs)
+    state = watcher.states["TMSY"]
+    cell = _eligible_cell(watcher)
+    for minute in range(0, 60, 5):
+        state.clusters(_sweep(NOW + timedelta(minutes=minute), cell))
+    assert state.armed
+    held = len(state.tracker._sweeps)
+    sector, eligible = state.cache.get(0.3, _shape())
+    state.cache._cache[0.3] = (sector, np.zeros_like(eligible))
+    assert state.clusters(_sweep(NOW + timedelta(minutes=60), cell)) == []
+    assert len(state.tracker._sweeps) == held
+
+
 def test_alert_log_that_cannot_be_written_does_not_stop_scoring(dirs, bucket, capsys, caplog):
     data, _ = dirs
     (data / "monitor" / config.ALERT_LOG_FILE).mkdir()  # opening it as a file fails

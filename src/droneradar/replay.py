@@ -6,15 +6,19 @@ cached, then counts the alerts raised and the logged flights they fall on.
 
 Two things to keep in mind when reading the counts. The model file is used as
 it stands, so flights on training days were seen when the model and its
-threshold were fitted; the held-out counts are the ones to read. And the
-period around precipitation is left out before scoring, where the live monitor
-scores it and withdraws the alerts afterwards.
+threshold were fitted; the held-out counts are the ones to read. Which days
+those are is read from the model file, not worked out again, so a flight log
+that has grown since the model was built cannot move a training day into the
+held-out counts. And the period around precipitation is left out before
+scoring, where the live monitor scores it and withdraws the alerts afterwards.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +26,7 @@ import numpy as np
 import pandas as pd
 
 from droneradar import config, geometry
+from droneradar.grids import stored_precip
 from droneradar.model import (
     MODEL_FILE,
     Dataset,
@@ -62,14 +67,16 @@ def cached_volumes(scan_dir: Path, site_id: str) -> tuple[list[str], list[float]
 
     Returns:
         The volume names, and the start times (Unix seconds) of the volumes
-        with precipitation over the city.
+        with precipitation over the city. A scan that cannot be read is left
+        out, with a warning.
     """
     names, wet = [], []
     for path in sorted((scan_dir / site_id).glob("*.npz")):
+        precip = stored_precip(path, "leaving it out of the replay")
+        if precip is None:
+            continue
         name = path.name.removesuffix(".npz")
         names.append(name)
-        with np.load(path) as archive:
-            precip = float(np.asarray(archive.get("precip")))
         if precip > config.PRECIP_AREA_FRACTION:
             wet.append(nexrad_key_time(name).timestamp())
     return names, wet
@@ -177,6 +184,36 @@ def split_summary(table: pd.DataFrame) -> dict[str, dict[str, int]]:
     }
 
 
+def model_split(data: Dataset, record: dict[str, Any], site_id: str) -> Dataset:
+    """Mark each flight as training or held-out the way one radar's model saw it.
+
+    The split is read from the model file. Working it out again from the
+    flight list would give a different split as soon as the list changed, and
+    the held-out counts would then include flights the model was fitted on.
+
+    Args:
+        data: Flights, paths and exclusions.
+        record: The radar's entry in the model file.
+        site_id: Radar identifier, for the error message.
+
+    Returns:
+        A copy of the dataset whose ``train`` column is True for flights on
+        the model's training days. Flights on any other day are held out,
+        including days logged after the model was built.
+
+    Raises:
+        RuntimeError: If the model file does not record its training days.
+    """
+    if "train_dates" not in record:
+        raise RuntimeError(
+            f"the {site_id} model does not record its training days, so held-out flights "
+            "cannot be told apart; run `drone-radar model` again"
+        )
+    train_dates = {date.fromisoformat(day) for day in record["train_dates"]}
+    train = [day in train_dates for day in data.flights["date"]]
+    return dataclasses.replace(data, flights=data.flights.assign(train=train))
+
+
 def replay_site(
     site_id: str, record: dict[str, Any], scan_dir: Path, volumes: list[str], data: Dataset
 ) -> tuple[dict[str, Any], pd.DataFrame]:
@@ -187,7 +224,8 @@ def replay_site(
         record: The radar's entry in the model file.
         scan_dir: Directory of cached scans.
         volumes: Volume names for this radar.
-        data: Flights, paths and exclusions, with the wet times set.
+        data: Flights, paths and exclusions, with the wet times set and the
+            split from :func:`model_split`.
 
     Returns:
         The radar's summary and its per-flight table.
@@ -226,8 +264,9 @@ def run(data_dir: Path, results_dir: Path) -> None:
             and ``monitor_replay_flights.csv`` (one row per flight and radar).
 
     Raises:
-        RuntimeError: If there is no model file, or no cached scan for any
-            radar it has a model for.
+        RuntimeError: If there is no model file, no cached scan for any radar
+            it has a model for, or a model that does not record its training
+            days.
     """
     model_path = results_dir / MODEL_FILE
     model_file = json.loads(model_path.read_text(encoding="utf-8")) if model_path.exists() else {}
@@ -249,6 +288,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     data, _ = load_dataset(data_dir)
     # Rain seen by any radar holds them all, as in the model step and the monitor.
     data.wet_starts = np.sort(np.array([moment for _, wet in cached.values() for moment in wet]))
+    splits = {site_id: model_split(data, calibration[site_id], site_id) for site_id in sites}
     output: dict[str, Any] = {
         "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),
         "model_generated_utc": model_file.get("generated_utc"),
@@ -261,7 +301,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     tables = []
     for site_id in sites:
         summary, table = replay_site(
-            site_id, calibration[site_id], scan_dir, cached[site_id][0], data
+            site_id, calibration[site_id], scan_dir, cached[site_id][0], splits[site_id]
         )
         output["radars"][site_id] = summary
         tables.append(table)
@@ -279,8 +319,9 @@ def run(data_dir: Path, results_dir: Path) -> None:
             everyone["flights_alerted_control"],
         )
     per_flight = pd.concat(tables)
+    # A flight is a training flight if any radar's model was fitted on its day.
     either = per_flight.groupby("flight_id", as_index=False).agg(
-        {"train": "first", **dict.fromkeys(_COUNTS, "sum")}
+        {"train": "max", **dict.fromkeys(_COUNTS, "sum")}
     )
     output["alerts"] = sum(summary["alerts"] for summary in output["radars"].values())
     output["either_radar"] = split_summary(either)
