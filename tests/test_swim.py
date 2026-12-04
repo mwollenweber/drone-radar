@@ -386,3 +386,24 @@ def test_record_command_keeps_a_log_beside_the_recording(tmp_path, monkeypatch, 
     assert "connected; writing to" in kept
     assert "not-a-real-password" not in kept
     assert logging.getLogger().handlers == before
+
+
+def test_summary_command_says_what_to_do_when_nothing_is_recorded(tmp_path, capsys):
+    out = tmp_path / "tais"
+    assert swim.main(["--out", str(out), "summary"]) == 1
+    printed = capsys.readouterr()
+    assert "nothing recorded yet" in printed.out
+    assert "run the record step first" in printed.out
+    assert printed.err == ""
+    assert not out.exists()
+
+
+def test_summary_command_points_to_the_progress_file_when_no_record_was_kept(tmp_path, capsys):
+    sink = tais.Sink(tmp_path)
+    sink.write_status()
+    sink.close()
+    assert swim.main(["--out", str(tmp_path), "summary"]) == 1
+    printed = capsys.readouterr().out
+    assert "no records over the city yet" in printed
+    assert tais.STATUS_FILE in printed
+    assert not (tmp_path / swim.SUMMARY_FILE).exists()

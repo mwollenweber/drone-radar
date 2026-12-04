@@ -160,9 +160,27 @@ def summarise(rows: Iterable[Row]) -> dict[str, Any]:
     }
 
 
+def _recorded(out: Path) -> list[Row]:
+    """Read the recording, and say what to do next if it holds no records yet."""
+    rows = list(read_rows(out))
+    if rows:
+        return rows
+    if (out / tais.STATUS_FILE).is_file():
+        print(
+            f"swim: no records over the city yet in {out}; "
+            f"{out / tais.STATUS_FILE} shows what is arriving"
+        )
+    else:
+        print(f"swim: nothing recorded yet in {out}; run the record step first")
+    return rows
+
+
 def run_summary(arguments: argparse.Namespace) -> int:
     """Print and save the counts of what was recorded."""
-    result = summarise(read_rows(arguments.out))
+    rows = _recorded(arguments.out)
+    if not rows:
+        return 1
+    result = summarise(rows)
     (arguments.out / SUMMARY_FILE).write_text(json.dumps(result, indent=2) + "\n", "utf-8")
     quiet = result["no_transponder"]
     print(f"{result['rows']} records, {result['first_utc']} to {result['last_utc']}")
@@ -484,9 +502,8 @@ def run_match(arguments: argparse.Namespace, get: GetJson = get_json) -> int:
     Returns:
         Process exit code.
     """
-    rows = list(read_rows(arguments.out))
+    rows = _recorded(arguments.out)
     if not rows:
-        print("swim: nothing recorded yet")
         return 1
     covered = coverage(
         arguments.out, (min(row["t"] for row in rows), max(row["t"] for row in rows))
