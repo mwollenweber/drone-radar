@@ -58,6 +58,12 @@ LABELS = (
 
 _MAX_KINDS = 200
 _RETRY_MS = 5000
+_REFUSED = ("AuthenticationError", "AuthorizationError")
+_REFUSED_HINT = (
+    "the broker refused the sign-in. SCDS_USERNAME and SCDS_PASSWORD must be the subscription's "
+    "Connection Username and Connection Password, which differ from the portal's sign-in name "
+    "and password, and SCDS_HOST must be its JMS Connection URL"
+)
 _ROOT = re.compile(rb"<(?:[\w.-]+:)?([A-Za-z][\w.-]*)[\s/>]")
 _SOURCE = re.compile(rb"<(?:[\w.-]+:)?src>\s*([\w-]{1,12})\s*<")
 _PEM = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
@@ -613,11 +619,61 @@ def _progress(sink: Sink) -> tuple[dict[str, int], str]:
     return counts, line
 
 
+def _connect_patiently(
+    settings: Settings, deliver: Deliver, stop: threading.Event
+) -> tuple[Any, Any]:
+    """Connect, trying again for a while if the broker does not answer.
+
+    A refused sign-in is not tried again, because repeating it could lock the
+    account.
+
+    Args:
+        settings: Where and how to connect.
+        deliver: Passed to :func:`connect`.
+        stop: Set to give up between attempts.
+
+    Returns:
+        The messaging service and the receiver.
+
+    Raises:
+        ConnectionError: If the sign-in is refused, the broker never answers,
+            Solace's client is not installed, or ``stop`` is set first.
+    """
+    attempt = 0
+    while True:
+        attempt += 1
+        try:
+            return connect(settings, deliver)
+        except ImportError as exc:
+            raise ConnectionError(
+                "Solace's client is missing: pip install solace-pubsubplus"
+            ) from exc
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            # Solace's own error classes exist only once its client is installed.
+            name = type(exc).__name__
+            if name in _REFUSED:
+                raise ConnectionError(f"{_REFUSED_HINT} ({name}: {exc})") from exc
+            if attempt >= config.SWIM_CONNECT_ATTEMPTS:
+                raise ConnectionError(
+                    f"could not connect in {attempt} attempts: {name}: {exc}"
+                ) from exc
+            log.warning(
+                "no connection yet (%s); attempt %d of %d, trying again in %.0f s",
+                name,
+                attempt,
+                config.SWIM_CONNECT_ATTEMPTS,
+                config.SWIM_CONNECT_WAIT_S,
+            )
+            if stop.wait(config.SWIM_CONNECT_WAIT_S):
+                raise ConnectionError("stopped before a connection was made") from exc
+
+
 def record(arguments: argparse.Namespace) -> int:
     """Record the facility's records over the city until stopped.
 
     Stops on Ctrl-C or a termination signal, after ``--hours``, after
     ``--max-gb`` has been received, or if the broker ends the subscription.
+    A first connection that gets no answer is tried again for a while.
 
     Args:
         arguments: Parsed command line.
@@ -627,7 +683,7 @@ def record(arguments: argparse.Namespace) -> int:
 
     Raises:
         ConnectionError: If the broker cannot be reached or refuses the
-            subscription, or Solace's client is not installed.
+            sign-in, or Solace's client is not installed.
     """
     settings = settings_from(load_env(arguments.env), arguments.trust)
     sink = Sink(arguments.out)
@@ -640,16 +696,15 @@ def record(arguments: argparse.Namespace) -> int:
         except queue.Full:
             sink.drop()
 
-    log.info("connecting to %s as %s, queue %s", settings.host, settings.username, settings.queue)
-    try:
-        service, receiver = connect(settings, deliver)
-    except ImportError as exc:
-        raise ConnectionError("Solace's client is missing: pip install solace-pubsubplus") from exc
-    except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-        # Solace's own error classes exist only once its client is installed.
-        raise ConnectionError(f"could not connect: {type(exc).__name__}: {exc}") from exc
+    def halt(*_: object) -> None:
+        log.info("stopping")
+        stop.set()
+
+    # Before connecting, so that Ctrl-C during a slow connection still stops cleanly.
     for name in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(name, lambda *_: stop.set())
+        signal.signal(name, halt)
+    log.info("connecting to %s as %s, queue %s", settings.host, settings.username, settings.queue)
+    service, receiver = _connect_patiently(settings, deliver, stop)
     worker = threading.Thread(target=_drain, args=(inbox, sink, stop), daemon=True)
     worker.start()
     log.info("connected; writing to %s", arguments.out)

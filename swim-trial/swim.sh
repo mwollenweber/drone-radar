@@ -34,7 +34,7 @@ if [ "${1:-}" = setup ]; then
   if [ ! -e scds.env ]; then
     cp "$here/scds.env.example" scds.env
     chmod 600 scds.env
-    echo "swim: made $work/scds.env; fill in its five values from the SCDS portal"
+    echo "swim: made $work/scds.env; fill it in from the FAA's approval email (see README.md)"
   fi
   exit 0
 fi

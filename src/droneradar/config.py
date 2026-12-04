@@ -359,6 +359,10 @@ SWIM_QUEUE_DEPTH = 20_000
 SWIM_MAX_GB = 50.0
 # Seconds between writes of the progress file and of buffered records.
 SWIM_STATUS_S = 60.0
+# Tries at the first connection, and seconds between them. A first try has timed out where the
+# next one connected at once. A refused sign-in is never tried again.
+SWIM_CONNECT_ATTEMPTS = 20
+SWIM_CONNECT_WAIT_S = 15.0
 SWIM_FLUSH_S = 10.0
 # Path vertices closer together than this are skipped when measuring distance.
 SWIM_PATH_STEP_M = 25.0

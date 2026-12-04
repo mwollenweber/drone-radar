@@ -156,10 +156,11 @@ for the FAA's airport radar recordings.
 A different radar: the FAA's own, at the airport. The FAA's SWIM Cloud
 Distribution Service publishes, free and live, what each approach-control
 radar system is tracking. An NOPD drone has no transponder, so it could be in
-that feed only as a record with no beacon code. Whether the feed carries such
-records for New Orleans, and whether the airport's radar forms them on a
-small drone 6 to 32 km away, is not known. This trial records the feed for a
-day or two to find out. **It has not yet been run against the live feed.**
+that feed only as a track with no beacon code. This trial records the feed
+for a day or two and compares it with the logged flights. **It first ran
+against the live feed on 2026-12-04. The feed does carry tracks with no
+transponder for New Orleans. Whether the airport's radar forms one on a small
+drone 6 to 32 km away is not yet known.**
 
 It needs a free FAA account and a subscription.
 [swim-trial/README.md](swim-trial/README.md) has the sign-up, the steps, how

@@ -115,6 +115,8 @@ def test_match_counts_records_at_the_path_while_airborne_against_the_control_hou
         *(row((121 + index) * MINUTE) for index in range(5)),  # at the path, airborne
         row(125 * MINUTE, lat=far),  # airborne but 2 km from the path
         row(125 * MINUTE, coop=True),  # has a transponder
+        row(126 * MINUTE, status="coasting"),  # the radar had lost it
+        row(127 * MINUTE, status="drop"),  # the end of the track
         row(70 * MINUTE),  # at the path in the control hour
         row(135 * MINUTE),  # just after landing: neither period
         row(300 * MINUTE),  # long after
@@ -161,6 +163,13 @@ def test_match_of_nothing_reports_zeros():
     assert result["hours_covered"] == 0.0
 
 
+def test_only_an_active_update_or_one_with_no_status_is_a_detection():
+    assert swim.detected(row(0))
+    assert swim.detected(row(0, status="active"))
+    assert not swim.detected(row(0, status="coasting"))
+    assert not swim.detected(row(0, status="drop"))
+
+
 def test_speed_comes_from_the_velocity_components():
     assert swim.speed_kt(row(0, vx=3, vy=4)) == pytest.approx(5.0)
     assert swim.speed_kt(row(0)) is None
@@ -191,19 +200,23 @@ def test_summary_counts_by_kind_and_describes_the_records_with_no_transponder():
     rows = [
         row(0, coop=True, vx=200, vy=0, reportedAltitude=3000),
         row(5, vx=3, vy=4, reportedAltitude=0),
-        row(10, vx=30, vy=40, reportedAltitude=500),
+        row(10, vx=30, vy=40, reportedAltitude=500, status="active"),
+        row(15, vx=30, vy=40, status="coasting"),
+        row(20, vx=30, vy=40, status="drop"),
         row(3700, tracked=False),
     ]
     result = swim.summarise(rows)
-    assert result["rows"] == 4
+    assert result["rows"] == 6
     assert result["first_utc"] == "2026-12-04T03:00:00Z"
     assert result["by_label"] == {
         "tracked_transponder": 1,
-        "tracked_no_transponder": 2,
+        "tracked_no_transponder": 4,
         "untracked_no_transponder": 1,
     }
     quiet = result["no_transponder"]
-    assert quiet["rows"] == 3
+    assert quiet["rows"] == 5
+    assert quiet["by_status"] == {"": 2, "active": 1, "coasting": 1, "drop": 1}
+    assert quiet["detections"] == 3
     assert quiet["by_hour_utc"] == {"2026-12-04T03": 2, "2026-12-04T04": 1}
     assert quiet["median_speed_kt"] == 27.5
     assert quiet["share_under_40_kt"] == 0.5
@@ -334,6 +347,7 @@ def test_summary_command_prints_and_saves_the_counts(tmp_path, capsys):
     assert saved["rows"] == 4
     printed = capsys.readouterr().out
     assert "tracked_no_transponder: 3" in printed
+    assert "no transponder: 3 detections in 3 track updates" in printed
     assert "untracked_no_transponder: 0" in printed
 
 

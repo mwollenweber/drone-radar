@@ -8,6 +8,7 @@ import gzip
 import json
 import shutil
 import subprocess
+import threading
 
 import pytest
 
@@ -387,14 +388,68 @@ def test_record_stops_at_the_data_limit(tmp_path, monkeypatch):
     assert end.closed == ["receiver", "service"]
 
 
-def test_record_reports_a_refused_connection_without_the_password(tmp_path, monkeypatch):
-    def connect(_settings, _deliver):
-        raise RuntimeError("Unauthorized")
+class AuthenticationError(Exception):
+    """Named like the error Solace's client raises for a refused sign-in."""
 
+
+def _failing(error, good=0):
+    """Make a ``connect`` that raises ``error``, then succeeds after ``good`` failures."""
+    calls = []
+    end = FakeEnd()
+
+    def connect(_settings, _deliver):
+        calls.append(1)
+        if good and len(calls) > good:
+            return end, end
+        raise error
+
+    return connect, calls, end
+
+
+def test_record_does_not_retry_a_refused_sign_in_and_keeps_the_password_out(tmp_path, monkeypatch):
+    connect, calls, _ = _failing(AuthenticationError("401 Unauthorized"))
     monkeypatch.setattr(tais, "connect", connect)
-    with pytest.raises(ConnectionError, match="RuntimeError: Unauthorized") as caught:
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_CONNECT_WAIT_S", 0.0)
+    with pytest.raises(ConnectionError, match="AuthenticationError: 401 Unauthorized") as caught:
         tais.record(_arguments(tmp_path))
+    assert len(calls) == 1
+    assert "Connection Username and Connection Password" in str(caught.value)
     assert "not-a-real-password" not in str(caught.value)
+
+
+def test_record_tries_again_when_the_first_connection_gets_no_answer(tmp_path, monkeypatch, caplog):
+    connect, calls, end = _failing(RuntimeError("Session connect timeout"), good=2)
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_CONNECT_WAIT_S", 0.0)
+    monkeypatch.setattr(config, "SWIM_STATUS_S", 0.05)
+    assert tais.record(_arguments(tmp_path)) == 0
+    assert len(calls) == 3
+    assert end.closed == ["receiver", "service"]
+    assert "attempt 2 of" in caplog.text
+    assert "not-a-real-password" not in caplog.text
+
+
+def test_record_gives_up_after_the_set_number_of_attempts(tmp_path, monkeypatch):
+    connect, calls, _ = _failing(RuntimeError("Session connect timeout"))
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_CONNECT_ATTEMPTS", 3)
+    monkeypatch.setattr(config, "SWIM_CONNECT_WAIT_S", 0.0)
+    with pytest.raises(ConnectionError, match="in 3 attempts: RuntimeError: Session connect"):
+        tais.record(_arguments(tmp_path))
+    assert len(calls) == 3
+
+
+def test_a_stop_while_waiting_to_connect_ends_the_attempts(monkeypatch):
+    connect, calls, _ = _failing(RuntimeError("Session connect timeout"))
+    monkeypatch.setattr(tais, "connect", connect)
+    stop = threading.Event()
+    stop.set()
+    with pytest.raises(ConnectionError, match="stopped before a connection was made"):
+        tais._connect_patiently(None, None, stop)  # pylint: disable=protected-access
+    assert len(calls) == 1
 
 
 def test_record_says_so_when_the_solace_client_is_missing(tmp_path, monkeypatch):
@@ -402,6 +457,7 @@ def test_record_says_so_when_the_solace_client_is_missing(tmp_path, monkeypatch)
         raise ModuleNotFoundError("No module named 'solace'")
 
     monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
     with pytest.raises(ConnectionError, match="pip install solace-pubsubplus"):
         tais.record(_arguments(tmp_path))
 

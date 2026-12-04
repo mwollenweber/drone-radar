@@ -74,6 +74,17 @@ GetJson = Callable[[str, dict[str, Any]], dict[str, Any]]
 # --- what was recorded -----------------------------------------------------------
 
 
+def detected(row: Row) -> bool:
+    """Whether the radar saw the target on this update of its track.
+
+    The feed marks every update ``active``, ``coasting`` or ``drop``. Only an
+    active one is a detection. A coasting update repeats the last position
+    while the tracker waits for the target to come back, and a drop ends the
+    track. A row with no status is taken as a detection.
+    """
+    return row["track"].get("status", "active") == "active"
+
+
 def speed_kt(row: Row) -> float | None:
     """Ground speed of a row in knots, from its velocity components."""
     try:
@@ -129,12 +140,15 @@ def summarise(rows: Iterable[Row]) -> dict[str, Any]:
         rows: Recorded rows.
 
     Returns:
-        The time span, rows by label, rows with no transponder by hour, their
-        speeds, the share of them that still report an altitude, and the
+        The time span and the rows by label. For rows with no transponder:
+        how many there are and by track status, how many of them are
+        detections (see :func:`detected`), and for the detections the count by
+        hour, the speeds, the share that still report an altitude, and the
         longest runs of tracked ones.
     """
     ordered = sorted(rows, key=lambda row: row["t"])
-    quiet = [row for row in ordered if not row["coop"]]
+    updates = [row for row in ordered if not row["coop"]]
+    quiet = [row for row in updates if detected(row)]
     speeds = [speed for speed in map(speed_kt, quiet) if speed is not None]
     hours = Counter(time.strftime("%Y-%m-%dT%H", time.gmtime(row["t"])) for row in quiet)
     return {
@@ -143,7 +157,9 @@ def summarise(rows: Iterable[Row]) -> dict[str, Any]:
         "last_utc": iso(ordered[-1]["t"]) if ordered else None,
         "by_label": dict(Counter(label(row) for row in ordered)),
         "no_transponder": {
-            "rows": len(quiet),
+            "rows": len(updates),
+            "by_status": dict(Counter(row["track"].get("status", "") for row in updates)),
+            "detections": len(quiet),
             "by_hour_utc": dict(sorted(hours.items())),
             "median_speed_kt": round(statistics.median(speeds), 1) if speeds else None,
             "share_under_40_kt": round(sum(speed < 40 for speed in speeds) / len(speeds), 3)
@@ -187,7 +203,8 @@ def run_summary(arguments: argparse.Namespace) -> int:
     for name in LABELS:
         print(f"  {name}: {result['by_label'].get(name, 0)}")
     print(
-        f"no transponder: median speed {quiet['median_speed_kt']} kt, "
+        f"no transponder: {quiet['detections']} detections in {quiet['rows']} track updates, "
+        f"median speed {quiet['median_speed_kt']} kt, "
         f"{quiet['share_under_40_kt']} under 40 kt, "
         f"{quiet['share_with_altitude']} with an altitude"
     )
@@ -438,7 +455,8 @@ def match(
     """Compare records with no transponder against logged flights.
 
     Args:
-        rows: Recorded rows of any kind; only those with no transponder count.
+        rows: Recorded rows of any kind. Only detections with no transponder
+            count (see :func:`detected`).
         flights: Logged flights that overlap the recording, with paths.
         others: Takeoff and landing of every logged flight, used to keep the
             control hour clear of them.
@@ -451,7 +469,9 @@ def match(
         it is below; the two would be about equal in number if the records
         had nothing to do with the flights.
     """
-    quiet = sorted((row for row in rows if not row["coop"]), key=lambda row: row["t"])
+    quiet = sorted(
+        (row for row in rows if not row["coop"] and detected(row)), key=lambda row: row["t"]
+    )
     times = [row["t"] for row in quiet]
     table = []
     for flight in flights:
