@@ -427,6 +427,46 @@ def test_record_stops_with_an_error_when_the_recording_cannot_be_written(tmp_pat
     assert end.closed == ["receiver", "service"]
 
 
+def test_record_still_returns_one_when_closing_the_full_disk_fails_too(tmp_path, monkeypatch):
+    end = FakeEnd()
+
+    def connect(_settings, deliver):
+        deliver(RECEIVED, message(), "")
+        return end, end
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.Sink, "_write", full)
+    monkeypatch.setattr(tais.Sink, "close", full)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_STATUS_S", 0.05)
+    arguments = _arguments(tmp_path, hours=1.0)
+    assert tais.record(arguments) == 1
+    status = json.loads((arguments.out / tais.STATUS_FILE).read_text())
+    assert status["counts"]["messages"] == 1
+
+
+def test_drain_traces_only_the_first_few_failures(tmp_path, monkeypatch, caplog):
+    def broken(*_):
+        raise TypeError("unexpected layout")
+
+    monkeypatch.setattr(tais.Sink, "handle", broken)
+    sink = tais.Sink(tmp_path)
+    inbox = tais.queue.Queue()
+    for _ in range(tais._TRACED_FAILURES + 5):  # pylint: disable=protected-access
+        inbox.put((RECEIVED, message(), ""))
+    stop, failed = threading.Event(), threading.Event()
+    stop.set()
+    tais._drain(inbox, sink, stop, failed)  # pylint: disable=protected-access
+    traced = [entry for entry in caplog.records if entry.exc_info]
+    assert len(traced) == tais._TRACED_FAILURES  # pylint: disable=protected-access
+    assert sink.status()["counts"]["failed"] == tais._TRACED_FAILURES + 5  # pylint: disable=protected-access
+    _, line = tais._progress(sink)  # pylint: disable=protected-access
+    assert f"failed {tais._TRACED_FAILURES + 5}" in line  # pylint: disable=protected-access
+
+
 def test_drain_skips_a_message_it_cannot_handle_and_goes_on(tmp_path, monkeypatch):
     sink = tais.Sink(tmp_path)
     real = tais.Sink.handle

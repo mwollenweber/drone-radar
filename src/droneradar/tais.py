@@ -58,6 +58,7 @@ LABELS = (
 
 _MAX_KINDS = 200
 _RETRY_MS = 5000
+_TRACED_FAILURES = 10
 _REFUSED = ("AuthenticationError", "AuthorizationError")
 _REFUSED_HINT = (
     "the broker refused the sign-in. SCDS_USERNAME and SCDS_PASSWORD must be the subscription's "
@@ -367,10 +368,11 @@ class Sink:  # pylint: disable=too-many-instance-attributes
         safe = re.sub(r"[^\w-]", "_", name)[:60]
         (self.out / "samples" / f"{safe}-{self._samples[name]:02d}.xml").write_bytes(payload)
 
-    def fail(self) -> None:
-        """Count a message whose handling raised an error."""
+    def fail(self) -> int:
+        """Count a message whose handling raised an error, and return how many have."""
         with self._lock:
             self.counts["failed"] += 1
+            return self.counts["failed"]
 
     def drop(self) -> None:
         """Count a message that arrived faster than it could be parsed."""
@@ -637,8 +639,10 @@ def _drain(
             stop.set()
             return
         except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
-            sink.fail()
-            log.exception("could not handle a message; skipped")
+            # The log sits beside the recording, so an error that every message hits is
+            # traced only the first few times; the failed count keeps the rest.
+            if sink.fail() <= _TRACED_FAILURES:
+                log.exception("could not handle a message; skipped")
 
 
 def _progress(sink: Sink) -> tuple[dict[str, int], str]:
@@ -651,7 +655,8 @@ def _progress(sink: Sink) -> tuple[dict[str, int], str]:
         f"{sink.facility}; kept {sum(n for key, n in counts.items() if key.startswith('kept_'))} "
         f"records over the city, "
         f"{counts['kept_tracked_no_transponder'] + counts['kept_untracked_no_transponder']} "
-        f"with no transponder; lag {status['lag_seconds']} s; dropped {counts['dropped']}"
+        f"with no transponder; lag {status['lag_seconds']} s; dropped {counts['dropped']}; "
+        f"failed {counts['failed']}"
     )
     if counts["messages"] and not ours:
         seen = ", ".join(list(status["track_messages_by_facility"])[:12]) or "none"
@@ -723,8 +728,12 @@ def _shut_down(
     worker.join(timeout=30)
     if worker.is_alive():
         log.warning("gave up on %d messages still waiting to be written", inbox.qsize())
-    sink.close()
-    sink.write_status()
+    # After a full disk, closing the file fails again as it writes out what it still holds.
+    for finish in (sink.close, sink.write_status):
+        try:
+            finish()
+        except OSError as exc:
+            log.error("while closing the recording: %s", exc)
 
 
 def record(arguments: argparse.Namespace) -> int:
