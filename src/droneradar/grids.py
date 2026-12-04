@@ -10,6 +10,7 @@ import logging
 import os
 import zipfile
 from collections import deque
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -108,8 +109,25 @@ class SweepGrid:
     width: np.ndarray
 
 
-def _resample(volume: Any, sweep: int, sector: Sector) -> SweepGrid | None:
-    """Pick the nearest radial for each sector bin and cut out the sector's gates."""
+def sector_fields(
+    volume: Any, sweep: int, sector: Sector, names: tuple[str, ...], coded: tuple[str, ...] = ()
+) -> tuple[float, dict[str, np.ndarray]] | None:
+    """Pick the nearest radial for each sector bin and cut out the sector's gates.
+
+    Args:
+        volume: Py-ART radar object.
+        sweep: Sweep index.
+        sector: The sector grid.
+        names: Py-ART field names to cut out.
+        coded: Those of ``names`` whose censored gates keep the value stored
+            in the file, for fields that use the two lowest codes to mean
+            something other than "no echo".
+
+    Returns:
+        The mean time of the sector's radials (Unix seconds) and each field
+        on the sector grid, NaN where censored; None if the sweep misses the
+        sector or does not fit it.
+    """
     rays = volume.get_slice(sweep)
     azimuth = volume.azimuth["data"][rays]
     miss = np.abs(geometry.relative_azimuth(azimuth[None, :], sector.azimuth[:, None]))
@@ -121,22 +139,66 @@ def _resample(volume: Any, sweep: int, sector: Sector) -> SweepGrid | None:
     picked = rays.start + nearest
     gates = slice(sector.gate_lo, sector.gate_lo + sector.lat.shape[1])
     blocks = {}
-    for name in ("reflectivity", "velocity", "spectrum_width"):
+    for name in names:
         data = volume.fields[name]["data"][picked][:, gates].astype(np.float32)
-        block = np.ma.filled(data, np.nan)
+        block = np.array(np.ma.getdata(data)) if name in coded else np.ma.filled(data, np.nan)
         if block.shape != sector.lat.shape:
             return None
         block[~found] = np.nan
         blocks[name] = block
     start = datetime.strptime(volume.time["units"].rsplit(" ", 1)[-1], "%Y-%m-%dT%H:%M:%SZ")
-    return SweepGrid(
-        time=start.replace(tzinfo=UTC).timestamp()
-        + float(np.mean(volume.time["data"][picked[found]])),
-        tilt=float(np.round(volume.fixed_angle["data"][sweep], 1)),
-        refl=blocks["reflectivity"],
-        velocity=blocks["velocity"],
-        width=blocks["spectrum_width"],
+    moment = start.replace(tzinfo=UTC).timestamp() + float(
+        np.mean(volume.time["data"][picked[found]])
     )
+    return moment, blocks
+
+
+def _resample(volume: Any, sweep: int, sector: Sector) -> SweepGrid | None:
+    """Resample one Doppler sweep onto its sector grid."""
+    cut = sector_fields(volume, sweep, sector, ("reflectivity", "velocity", "spectrum_width"))
+    if cut is None:
+        return None
+    return SweepGrid(
+        time=cut[0],
+        tilt=float(np.round(volume.fixed_angle["data"][sweep], 1)),
+        refl=cut[1]["reflectivity"],
+        velocity=cut[1]["velocity"],
+        width=cut[1]["spectrum_width"],
+    )
+
+
+class LayoutError(ValueError):
+    """A volume's gates are not where the radar's configuration says they are."""
+
+
+def low_sweeps(path: str, site_id: str) -> tuple[Any, np.ndarray, list[int]]:
+    """Open a volume and find its sweeps at the lowest tilts.
+
+    Args:
+        path: Local path of the Level II file.
+        site_id: Radar identifier; must be selected (:data:`config.RADARS`).
+
+    Returns:
+        The Py-ART radar object, every sweep's elevation rounded to 0.1
+        degrees, and the indices of the sweeps at the
+        :data:`config.N_LOWEST_TILTS` lowest elevations.
+
+    Raises:
+        LayoutError: If the first gate or the gate spacing is not as configured.
+    """
+    import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
+
+    site = config.RADARS[site_id]
+    volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
+    ranges = volume.range["data"]
+    if (
+        abs(float(ranges[0]) - config.FIRST_GATE_M[site_id]) > 1.0
+        or abs(float(ranges[1] - ranges[0]) - site.gate_m) > 1.0
+    ):
+        raise LayoutError("unexpected gate layout")
+    fixed = np.round(volume.fixed_angle["data"], 1)
+    lowest = np.unique(fixed)[: config.N_LOWEST_TILTS]
+    return volume, fixed, [int(sweep) for sweep in np.flatnonzero(np.isin(fixed, lowest))]
 
 
 def scan_volume(
@@ -154,31 +216,22 @@ def scan_volume(
         fraction, and an error message (empty if the volume was read). A
         radar that is not selected (:data:`config.RADARS`) is an error too.
     """
-    import pyart  # noqa: PLC0415  pylint: disable=import-outside-toplevel
-
     try:
+        volume, fixed, sweeps = low_sweeps(path, site_id)
         site = config.RADARS[site_id]
         mask = CityMask(boundary)
-        volume = pyart.io.read_nexrad_archive(path, linear_interp=False)
-        ranges = volume.range["data"]
-        if (
-            abs(float(ranges[0]) - config.FIRST_GATE_M[site_id]) > 1.0
-            or abs(float(ranges[1] - ranges[0]) - site.gate_m) > 1.0
-        ):
-            return [], float("nan"), "unexpected gate layout"
         precip = float(precip_measure(volume, site)["precip_fraction"])
-        fixed = np.round(volume.fixed_angle["data"], 1)
-        lowest = np.unique(fixed)[: config.N_LOWEST_TILTS]
         grids = []
-        for sweep in np.flatnonzero(np.isin(fixed, lowest)):
-            rays = volume.get_slice(int(sweep))
+        for sweep in sweeps:
             if "velocity" not in volume.fields or bool(
-                np.ma.getmaskarray(volume.fields["velocity"]["data"][rays]).all()
+                np.ma.getmaskarray(volume.fields["velocity"]["data"][volume.get_slice(sweep)]).all()
             ):
                 continue
-            grid = _resample(volume, int(sweep), build_sector(site, mask, float(fixed[sweep])))
+            grid = _resample(volume, sweep, build_sector(site, mask, float(fixed[sweep])))
             if grid is not None:
                 grids.append(grid)
+    except LayoutError as exc:
+        return [], float("nan"), str(exc)
     except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
         return [], float("nan"), f"{type(exc).__name__}: {exc}"
     return sorted(grids, key=lambda item: item.time), precip, ""
@@ -229,6 +282,20 @@ def stored_precip(dest: Path, then: str = "scanning the volume again") -> float 
         return None
 
 
+def save_arrays(target: Path, arrays: dict[str, Any]) -> None:
+    """Write arrays to a compressed ``.npz`` file without ever leaving a partial one.
+
+    Args:
+        target: Output path; its directory is created if missing.
+        arrays: Arrays by name.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    with partial.open("wb") as handle:
+        np.savez_compressed(handle, **arrays)
+    partial.replace(target)
+
+
 def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str) -> dict[str, Any]:
     """Scan one volume and store its sector grids, unless already stored.
 
@@ -261,12 +328,50 @@ def scan_to_cache(path: str, site_id: str, boundary: list[np.ndarray], dest: str
             arrays[f"refl_{i}"] = grid.refl.astype(np.float16)
             arrays[f"velocity_{i}"] = grid.velocity.astype(np.float16)
             arrays[f"width_{i}"] = grid.width.astype(np.float16)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        partial = target.with_name(target.name + ".part")
-        with partial.open("wb") as handle:
-            np.savez_compressed(handle, **arrays)
-        partial.replace(target)
+        save_arrays(target, arrays)
     return {"site": site_id, "volume": name, "precip": precip, "error": error}
+
+
+def map_volumes(
+    worker: Callable[[str, str, list[np.ndarray], str], dict[str, Any]],
+    data_dir: Path,
+    plan: pd.DataFrame,
+    boundary: list[np.ndarray],
+    cache: str,
+) -> list[dict[str, Any]]:
+    """Run a worker over every downloaded volume in the plan, in parallel.
+
+    Args:
+        worker: Called with a volume's local path, its radar, the boundary
+            and the output path; returns one record.
+        data_dir: Cache directory; outputs go under ``<cache>/SITE/``.
+        plan: One row per unique volume.
+        boundary: City boundary rings.
+        cache: Name of the output subdirectory.
+
+    Returns:
+        The workers' records. Only the selected radars
+        (:data:`config.RADARS`) are read.
+    """
+    root = volume_root(data_dir)
+    plan = plan[plan["site"].isin(list(config.RADARS))]
+    on_disk = np.array([(root / local).exists() for local in plan["local_path"]], dtype=bool)
+    present = plan[on_disk]
+    log.info("Scanning %d of %d planned volumes", len(present), len(plan))
+    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
+        return list(
+            pool.map(
+                worker,
+                [str(root / local) for local in present["local_path"]],
+                present["site"],
+                [boundary] * len(present),
+                [
+                    str(data_dir / cache / site / f"{name}.npz")
+                    for site, name in zip(present["site"], present["volume"], strict=True)
+                ],
+                chunksize=8,
+            )
+        )
 
 
 def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> pd.DataFrame:
@@ -281,25 +386,7 @@ def scan_all(data_dir: Path, plan: pd.DataFrame, boundary: list[np.ndarray]) -> 
         One record per scanned volume with its precipitation fraction. Only
         the selected radars (:data:`config.RADARS`) are scanned.
     """
-    root = volume_root(data_dir)
-    plan = plan[plan["site"].isin(list(config.RADARS))]
-    on_disk = np.array([(root / local).exists() for local in plan["local_path"]], dtype=bool)
-    present = plan[on_disk]
-    log.info("Scanning %d of %d planned volumes", len(present), len(plan))
-    with ProcessPoolExecutor(max_workers=min(_MAX_WORKERS, os.cpu_count() or 1)) as pool:
-        records = list(
-            pool.map(
-                scan_to_cache,
-                [str(root / local) for local in present["local_path"]],
-                present["site"],
-                [boundary] * len(present),
-                [
-                    str(data_dir / "scan" / site / f"{name}.npz")
-                    for site, name in zip(present["site"], present["volume"], strict=True)
-                ],
-                chunksize=8,
-            )
-        )
+    records = map_volumes(scan_to_cache, data_dir, plan, boundary, "scan")
     return pd.DataFrame(records, columns=["site", "volume", "precip", "error"])
 
 
@@ -393,7 +480,46 @@ def gate_features(
     return features, usable
 
 
-class FeatureStream:
+class SweepHistory:
+    """The recent sweeps of each tilt, kept so a gate can be compared with its past."""
+
+    def __init__(self) -> None:
+        """Start with no history."""
+        self._history: dict[float, deque[Any]] = {}
+
+    def recent(self, grid: Any) -> deque[Any]:
+        """Return the earlier sweeps of a sweep's tilt that are still in its baseline period.
+
+        Args:
+            grid: The next sweep in time order, with ``time``, ``tilt`` and ``refl``.
+
+        Returns:
+            The tilt's history with sweeps older than
+            :data:`config.BASELINE_MINUTES`, or of another shape, dropped. The
+            caller appends the sweep once it has been compared.
+        """
+        history = self._history.setdefault(grid.tilt, deque(maxlen=config.BASELINE_MAX_SWEEPS))
+        while history and (
+            grid.time - history[0].time > config.BASELINE_MINUTES * 60.0
+            or history[0].refl.shape != grid.refl.shape
+        ):
+            history.popleft()
+        return history
+
+    def forget_between(self, start: float, end: float) -> None:
+        """Discard the sweeps in a period from every baseline.
+
+        Args:
+            start: First time to discard, Unix seconds.
+            end: Last time to discard, Unix seconds.
+        """
+        for tilt, history in self._history.items():
+            kept = [grid for grid in history if not start <= grid.time <= end]
+            if len(kept) != len(history):
+                self._history[tilt] = deque(kept, maxlen=config.BASELINE_MAX_SWEEPS)
+
+
+class FeatureStream(SweepHistory):
     """Feeds sweeps in time order and returns features once a baseline exists.
 
     Attributes:
@@ -403,7 +529,7 @@ class FeatureStream:
 
     def __init__(self) -> None:
         """Start with no history."""
-        self._history: dict[float, deque[SweepGrid]] = {}
+        super().__init__()
         self.baseline: tuple[np.ndarray, np.ndarray] | None = None
 
     def push(self, grid: SweepGrid) -> tuple[np.ndarray, np.ndarray] | None:
@@ -417,34 +543,29 @@ class FeatureStream:
             than :data:`config.BASELINE_MIN_SWEEPS` earlier sweeps in the
             baseline period.
         """
-        history = self._history.setdefault(grid.tilt, deque(maxlen=config.BASELINE_MAX_SWEEPS))
-        while history and (
-            grid.time - history[0].time > config.BASELINE_MINUTES * 60.0
-            or history[0].refl.shape != grid.refl.shape
-        ):
-            history.popleft()
+        history = self.recent(grid)
         result = None
         if len(history) >= config.BASELINE_MIN_SWEEPS:
             refl = np.stack([past.refl for past in history])
             valid = np.isfinite(np.stack([past.velocity for past in history])).mean(axis=0)
-            filled = np.where(np.isfinite(refl), refl, config.EMPTY_GATE_DBZ)
-            base = np.where(np.isfinite(refl).any(axis=0), np.median(filled, axis=0), np.nan)
-            self.baseline = (base, valid)
-            result = gate_features(grid, base, valid)
+            self.baseline = (median_echo(refl), valid)
+            result = gate_features(grid, *self.baseline)
         history.append(grid)
         return result
 
-    def forget_between(self, start: float, end: float) -> None:
-        """Discard the sweeps in a period from every baseline.
 
-        Args:
-            start: First time to discard, Unix seconds.
-            end: Last time to discard, Unix seconds.
-        """
-        for tilt, history in self._history.items():
-            kept = [grid for grid in history if not start <= grid.time <= end]
-            if len(kept) != len(history):
-                self._history[tilt] = deque(kept, maxlen=config.BASELINE_MAX_SWEEPS)
+def median_echo(refl: np.ndarray) -> np.ndarray:
+    """Median reflectivity of each gate over a stack of sweeps.
+
+    Args:
+        refl: Reflectivity shaped ``(sweep, radial, gate)``, NaN where censored.
+
+    Returns:
+        The median with censored sweeps counted as
+        :data:`config.EMPTY_GATE_DBZ`; NaN where the gate was always censored.
+    """
+    filled = np.where(np.isfinite(refl), refl, config.EMPTY_GATE_DBZ)
+    return np.where(np.isfinite(refl).any(axis=0), np.median(filled, axis=0), np.nan)
 
 
 def sweep_hits(grid: SweepGrid, sector: Sector, hit: np.ndarray) -> SweepHits:
@@ -580,3 +701,76 @@ class SectorCache:
             "city_gates": int(sector.in_city.sum()),
             "eligible_gates": int(self.eligible(sector, tilt).sum()),
         }
+
+
+def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) -> np.ndarray:
+    """Rasterise a flight path onto a sector grid, buffered by one cell.
+
+    Args:
+        sector: The grid.
+        site: Radar site.
+        tilt: Nominal elevation angle, degrees.
+        path: Densified path latitudes and longitudes.
+
+    Returns:
+        Boolean grid, all False if the path misses the sector.
+    """
+    azimuth, ground = geometry.azimuth_range(site.latitude, site.longitude, path[0], path[1])
+    spacing = config.RAY_SPACING_DEG[site.site_id]
+    rays = np.rint(geometry.relative_azimuth(azimuth, sector.azimuth[0]) / spacing).astype(int)
+    gates = (
+        geometry.gate_index(
+            geometry.slant_range_m(ground, tilt, site.antenna_msl_m),
+            config.FIRST_GATE_M[site.site_id],
+            site.gate_m,
+        )
+        - sector.gate_lo
+    )
+    return geometry.rasterize(
+        rays, gates, np.ones(rays.size), sector.lat.shape, config.BUFFER_GATES
+    ).buffered
+
+
+def flight_gates(
+    site_id: str,
+    data: Any,
+    sweeps: Iterable[tuple[Any, ...]],
+    cache: SectorCache | None = None,
+    masks: dict[tuple[str, float], np.ndarray] | None = None,
+) -> Iterator[tuple[Any, str, np.ndarray, tuple[Any, ...]]]:
+    """Pair each sweep with every flight it can be compared against.
+
+    Args:
+        site_id: Radar identifier.
+        data: Flights, paths and exclusions (:class:`droneradar.model.Dataset`).
+        sweeps: Tuples that start with a sweep (anything with ``time``,
+            ``tilt`` and ``refl``), in time order.
+        cache: Sector grids to reuse; built from ``data`` if omitted.
+        masks: Path masks already rasterised for ``data``'s paths, keyed by
+            flight and tilt, so a caller feeding sweeps a few at a time keeps
+            them; filled in as new ones are made.
+
+    Yields:
+        The flight, its period at the sweep's time (``"during"`` or
+        ``"control"``), the gates under its path that fit the flight
+        envelope, and the sweep's tuple; for every flight with such a gate.
+    """
+    site = config.RADARS[site_id]
+    cache = cache or SectorCache(site, data.boundary, data.sites)
+    masks = {} if masks is None else masks
+    takeoff = data.flights["takeoff"].to_numpy()
+    landing = data.flights["landing"].to_numpy()
+    margin = config.CONTROL_MINUTES * 60.0
+    for item in sweeps:
+        grid = item[0]
+        found = cache.get(grid.tilt, grid.refl.shape)
+        near = (takeoff - margin <= grid.time) & (grid.time <= landing + margin)
+        for index in np.flatnonzero(near) if found is not None else ():
+            flight = data.flights.iloc[index]
+            period = data.period(flight, grid.time)
+            key = (flight.flight_id, grid.tilt)
+            if period and key not in masks:
+                path = data.paths[flight.flight_id]
+                masks[key] = path_mask(found[0], site, grid.tilt, path) & found[1]
+            if period and masks[key].any():
+                yield flight, period, masks[key], item

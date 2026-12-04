@@ -1,0 +1,618 @@
+{
+  "generated_utc": "2026-12-04T04:08:55Z",
+  "max_altitude_ft": 1097.0,
+  "bands_m_s": {
+    "slow": [
+      0.0,
+      0.9999999403953552
+    ],
+    "any": [
+      0.0,
+      20.0
+    ]
+  },
+  "raised_echo_db": 6.0,
+  "new_echo_share": 0.75,
+  "radars": {
+    "KHDC": {
+      "slow": {
+        "counts": {
+          "sweeps": 10442,
+          "echo": {
+            "flights": 584,
+            "hits_during": 503,
+            "sweeps_during": 2193,
+            "rate_during": 0.22936616507067945,
+            "hits_control": 1858,
+            "sweeps_control": 7416,
+            "rate_control": 0.2505393743257821,
+            "likelihood_ratio": 0.9155596438763973,
+            "likelihood_ratio_ci95": [
+              0.8173202041257271,
+              1.0199699915729894
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": 0.0003066858779702774,
+              "p_greater": 0.48817,
+              "p_two_sided": 0.97634
+            }
+          },
+          "raised": {
+            "flights": 584,
+            "hits_during": 185,
+            "sweeps_during": 2193,
+            "rate_during": 0.084359325125399,
+            "hits_control": 756,
+            "sweeps_control": 7416,
+            "rate_control": 0.10194174757281553,
+            "likelihood_ratio": 0.8278762397652413,
+            "likelihood_ratio_ci95": [
+              0.6895855821781174,
+              0.9844605331163343
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": -0.013130146717359986,
+              "p_greater": 0.93632,
+              "p_two_sided": 0.12738
+            }
+          },
+          "new": {
+            "flights": 584,
+            "hits_during": 148,
+            "sweeps_during": 2193,
+            "rate_during": 0.0674874601003192,
+            "hits_control": 629,
+            "sweeps_control": 7416,
+            "rate_control": 0.08481661272923409,
+            "likelihood_ratio": 0.7961869639280676,
+            "likelihood_ratio_ci95": [
+              0.652749996966853,
+              0.9570752558564164
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": -0.01966242188006723,
+              "p_greater": 0.9965,
+              "p_two_sided": 0.00702
+            }
+          },
+          "echo_gates_per_sweep": {
+            "during": 0.49979732468585325,
+            "control": 0.5785579937304075
+          }
+        },
+        "model": {
+          "test_flights": 298,
+          "test_auc": 0.49861903118233863,
+          "test_auc_ci95": [
+            0.4785672689552998,
+            0.518377479036701
+          ],
+          "test_mean_score": {
+            "n_pairs": 263,
+            "mean_difference": 0.005625665234411024,
+            "p_greater": 0.23389,
+            "p_two_sided": 0.46778
+          },
+          "test_model_hit": {
+            "flights": 263,
+            "hits_during": 25,
+            "sweeps_during": 827,
+            "rate_during": 0.030229746070133012,
+            "hits_control": 150,
+            "sweeps_control": 3690,
+            "rate_control": 0.04065040650406504,
+            "likelihood_ratio": 0.7464138604901787,
+            "likelihood_ratio_ci95": [
+              0.44685554686262347,
+              1.2182247007000837
+            ],
+            "permutation": {
+              "n_pairs": 263,
+              "mean_difference": -0.0009042284103599059,
+              "p_greater": 0.55292,
+              "p_two_sided": 0.89418
+            }
+          },
+          "coefficients": {
+            "z": 0.2361,
+            "dz": -0.1842,
+            "speed": -0.0632,
+            "width": -0.1523,
+            "new_valid": 0.0423,
+            "neighbours": -0.1216
+          }
+        },
+        "injected": {
+          "-10": {
+            "test_auc": 0.8238243508077284,
+            "test_auc_ci95": [
+              0.7949927759754204,
+              0.8505817159003486
+            ],
+            "rate_during": 0.6215235792019347,
+            "rate_control": 0.06124661246612466
+          },
+          "0": {
+            "test_auc": 0.8838758126492293,
+            "test_auc_ci95": [
+              0.8602723046068813,
+              0.9085954403341716
+            ],
+            "rate_during": 0.599758162031439,
+            "rate_control": 0.044444444444444446
+          },
+          "5": {
+            "test_auc": 0.9272331272767729,
+            "test_auc_ci95": [
+              0.9061344152690569,
+              0.9461383543498608
+            ],
+            "rate_during": 0.75453446191052,
+            "rate_control": 0.053116531165311655
+          },
+          "10": {
+            "test_auc": 0.9708849782200022,
+            "test_auc_ci95": [
+              0.9567346438559574,
+              0.9824830069430434
+            ],
+            "rate_during": 0.9310761789600968,
+            "rate_control": 0.06070460704607046
+          }
+        }
+      },
+      "any": {
+        "counts": {
+          "sweeps": 10442,
+          "echo": {
+            "flights": 584,
+            "hits_during": 1080,
+            "sweeps_during": 2193,
+            "rate_during": 0.49247606019151846,
+            "hits_control": 3872,
+            "sweeps_control": 7416,
+            "rate_control": 0.5221143473570659,
+            "likelihood_ratio": 0.9432567274339648,
+            "likelihood_ratio_ci95": [
+              0.8790085537524939,
+              1.0078077903830798
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": -0.009792981976328214,
+              "p_greater": 0.7904,
+              "p_two_sided": 0.41922
+            }
+          },
+          "raised": {
+            "flights": 584,
+            "hits_during": 713,
+            "sweeps_during": 2193,
+            "rate_during": 0.32512539899680803,
+            "hits_control": 2601,
+            "sweeps_control": 7416,
+            "rate_control": 0.35072815533980584,
+            "likelihood_ratio": 0.9270444328100854,
+            "likelihood_ratio_ci95": [
+              0.8426837221042772,
+              1.0168943350528097
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": -0.02264375123469141,
+              "p_greater": 0.95011,
+              "p_two_sided": 0.0998
+            }
+          },
+          "new": {
+            "flights": 584,
+            "hits_during": 541,
+            "sweeps_during": 2193,
+            "rate_during": 0.24669402644778843,
+            "hits_control": 2033,
+            "sweeps_control": 7416,
+            "rate_control": 0.27413700107874867,
+            "likelihood_ratio": 0.8999691603695594,
+            "likelihood_ratio_ci95": [
+              0.800145507972403,
+              1.00216960874907
+            ],
+            "permutation": {
+              "n_pairs": 584,
+              "mean_difference": -0.015270629506998949,
+              "p_greater": 0.87817,
+              "p_two_sided": 0.24368
+            }
+          },
+          "echo_gates_per_sweep": {
+            "during": 3.3931901094446695,
+            "control": 3.753228840125392
+          }
+        },
+        "model": {
+          "test_flights": 298,
+          "test_auc": 0.5243070195206975,
+          "test_auc_ci95": [
+            0.4955771401281618,
+            0.548323048769312
+          ],
+          "test_mean_score": {
+            "n_pairs": 263,
+            "mean_difference": -0.0010948211440523056,
+            "p_greater": 0.55151,
+            "p_two_sided": 0.897
+          },
+          "test_model_hit": {
+            "flights": 263,
+            "hits_during": 72,
+            "sweeps_during": 827,
+            "rate_during": 0.08706166868198308,
+            "hits_control": 245,
+            "sweeps_control": 3690,
+            "rate_control": 0.06639566395663957,
+            "likelihood_ratio": 1.3091934230132083,
+            "likelihood_ratio_ci95": [
+              0.946649111499604,
+              1.7469048382251307
+            ],
+            "permutation": {
+              "n_pairs": 263,
+              "mean_difference": 0.008789795970410668,
+              "p_greater": 0.20405,
+              "p_two_sided": 0.4081
+            }
+          },
+          "coefficients": {
+            "z": -0.0497,
+            "dz": -0.117,
+            "speed": 0.0185,
+            "width": -0.1536,
+            "new_valid": -0.0467,
+            "neighbours": -0.0771
+          }
+        },
+        "injected": {
+          "-10": {
+            "test_auc": 0.8711728108035636,
+            "test_auc_ci95": [
+              0.8493621527509818,
+              0.8926284214119955
+            ],
+            "rate_during": 0.6033857315598549,
+            "rate_control": 0.05934959349593496
+          },
+          "0": {
+            "test_auc": 0.8674589432065519,
+            "test_auc_ci95": [
+              0.8443213624660986,
+              0.8875349067543489
+            ],
+            "rate_during": 0.4607013301088271,
+            "rate_control": 0.055013550135501355
+          },
+          "5": {
+            "test_auc": 0.9021583164789146,
+            "test_auc_ci95": [
+              0.8821350647719941,
+              0.9181475466423061
+            ],
+            "rate_during": 0.4957678355501814,
+            "rate_control": 0.046341463414634146
+          },
+          "10": {
+            "test_auc": 0.9568737501818566,
+            "test_auc_ci95": [
+              0.9438057445650344,
+              0.966983843853026
+            ],
+            "rate_during": 0.6928657799274486,
+            "rate_control": 0.033062330623306234
+          }
+        }
+      }
+    },
+    "TMSY": {
+      "slow": {
+        "counts": {
+          "sweeps": 7487,
+          "echo": {
+            "flights": 480,
+            "hits_during": 876,
+            "sweeps_during": 1803,
+            "rate_during": 0.4858569051580699,
+            "hits_control": 2477,
+            "sweeps_control": 4931,
+            "rate_control": 0.5023321841411479,
+            "likelihood_ratio": 0.9672218018906036,
+            "likelihood_ratio_ci95": [
+              0.8823983089928437,
+              1.0552468367822168
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": 0.015668129478530416,
+              "p_greater": 0.15919,
+              "p_two_sided": 0.31838
+            }
+          },
+          "raised": {
+            "flights": 480,
+            "hits_during": 215,
+            "sweeps_during": 1803,
+            "rate_during": 0.1192457016084304,
+            "hits_control": 610,
+            "sweeps_control": 4931,
+            "rate_control": 0.12370715879132022,
+            "likelihood_ratio": 0.9640217133385648,
+            "likelihood_ratio_ci95": [
+              0.7978496945193412,
+              1.1558864606148267
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": 0.00901589516416797,
+              "p_greater": 0.20554,
+              "p_two_sided": 0.41108
+            }
+          },
+          "new": {
+            "flights": 480,
+            "hits_during": 35,
+            "sweeps_during": 1803,
+            "rate_during": 0.019412090959511925,
+            "hits_control": 84,
+            "sweeps_control": 4931,
+            "rate_control": 0.017035084161427703,
+            "likelihood_ratio": 1.137144888936216,
+            "likelihood_ratio_ci95": [
+              0.6792246691303662,
+              1.8123803716881506
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": -0.004493710051374692,
+              "p_greater": 0.8006,
+              "p_two_sided": 0.39882
+            }
+          },
+          "echo_gates_per_sweep": {
+            "during": 1.692867540029112,
+            "control": 1.9721710283818652
+          }
+        },
+        "model": {
+          "test_flights": 227,
+          "test_auc": 0.48345287610419574,
+          "test_auc_ci95": [
+            0.45444838432777257,
+            0.5144649171477224
+          ],
+          "test_mean_score": {
+            "n_pairs": 205,
+            "mean_difference": 0.005665392458755602,
+            "p_greater": 0.32679,
+            "p_two_sided": 0.65358
+          },
+          "test_model_hit": {
+            "flights": 205,
+            "hits_during": 41,
+            "sweeps_during": 602,
+            "rate_during": 0.0681063122923588,
+            "hits_control": 126,
+            "sweeps_control": 1988,
+            "rate_control": 0.06338028169014084,
+            "likelihood_ratio": 1.0736687096246385,
+            "likelihood_ratio_ci95": [
+              0.7341707908531773,
+              1.5112840575614142
+            ],
+            "permutation": {
+              "n_pairs": 205,
+              "mean_difference": 0.01676191296349116,
+              "p_greater": 0.16254,
+              "p_two_sided": 0.32508
+            }
+          },
+          "coefficients": {
+            "z": -0.2946,
+            "dz": 0.0941,
+            "speed": 0.0406,
+            "width": 0.1769,
+            "new_valid": -0.1139,
+            "neighbours": -0.2711
+          }
+        },
+        "injected": {
+          "-10": {
+            "test_auc": 0.6243859723096477,
+            "test_auc_ci95": [
+              0.5847150472726729,
+              0.6655923743343756
+            ],
+            "rate_during": 0.16279069767441862,
+            "rate_control": 0.06438631790744467
+          },
+          "0": {
+            "test_auc": 0.8555867860939858,
+            "test_auc_ci95": [
+              0.8157006449676181,
+              0.8926444295647252
+            ],
+            "rate_during": 0.5647840531561462,
+            "rate_control": 0.05130784708249497
+          },
+          "5": {
+            "test_auc": 0.9536565330136826,
+            "test_auc_ci95": [
+              0.9353871219575365,
+              0.9696354230324702
+            ],
+            "rate_during": 0.792358803986711,
+            "rate_control": 0.0528169014084507
+          },
+          "10": {
+            "test_auc": 0.9901379096404229,
+            "test_auc_ci95": [
+              0.9861900867950412,
+              0.9944919074201592
+            ],
+            "rate_during": 0.9617940199335548,
+            "rate_control": 0.05885311871227364
+          }
+        }
+      },
+      "any": {
+        "counts": {
+          "sweeps": 7487,
+          "echo": {
+            "flights": 480,
+            "hits_during": 1744,
+            "sweeps_during": 1803,
+            "rate_during": 0.9672767609539656,
+            "hits_control": 4783,
+            "sweeps_control": 4931,
+            "rate_control": 0.9699858040965321,
+            "likelihood_ratio": 0.9972079860322169,
+            "likelihood_ratio_ci95": [
+              0.9861713534293914,
+              1.007933724005759
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": 0.008529010488047257,
+              "p_greater": 0.0747,
+              "p_two_sided": 0.1494
+            }
+          },
+          "raised": {
+            "flights": 480,
+            "hits_during": 981,
+            "sweeps_during": 1803,
+            "rate_during": 0.5440931780366056,
+            "hits_control": 2820,
+            "sweeps_control": 4931,
+            "rate_control": 0.5718921111336442,
+            "likelihood_ratio": 0.9514165290081581,
+            "likelihood_ratio_ci95": [
+              0.8876895845656206,
+              1.0129074621421141
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": 0.017493238731728564,
+              "p_greater": 0.14083,
+              "p_two_sided": 0.28166
+            }
+          },
+          "new": {
+            "flights": 480,
+            "hits_during": 124,
+            "sweeps_during": 1803,
+            "rate_during": 0.06877426511369938,
+            "hits_control": 279,
+            "sweeps_control": 4931,
+            "rate_control": 0.056580815250456294,
+            "likelihood_ratio": 1.2143797145843156,
+            "likelihood_ratio_ci95": [
+              0.8485311886991848,
+              1.7306357980091143
+            ],
+            "permutation": {
+              "n_pairs": 480,
+              "mean_difference": -0.0015211033604562254,
+              "p_greater": 0.57147,
+              "p_two_sided": 0.85708
+            }
+          },
+          "echo_gates_per_sweep": {
+            "during": 15.244541484716157,
+            "control": 17.03409509767785
+          }
+        },
+        "model": {
+          "test_flights": 227,
+          "test_auc": 0.5302033105541986,
+          "test_auc_ci95": [
+            0.4985521884907959,
+            0.5602961918761803
+          ],
+          "test_mean_score": {
+            "n_pairs": 205,
+            "mean_difference": 0.005818088891123382,
+            "p_greater": 0.06312,
+            "p_two_sided": 0.12624
+          },
+          "test_model_hit": {
+            "flights": 205,
+            "hits_during": 63,
+            "sweeps_during": 602,
+            "rate_during": 0.10465116279069768,
+            "hits_control": 189,
+            "sweeps_control": 1988,
+            "rate_control": 0.09507042253521127,
+            "likelihood_ratio": 1.099963251472745,
+            "likelihood_ratio_ci95": [
+              0.7831821418633312,
+              1.4707167455877477
+            ],
+            "permutation": {
+              "n_pairs": 205,
+              "mean_difference": 0.009575265269389155,
+              "p_greater": 0.28322,
+              "p_two_sided": 0.56644
+            }
+          },
+          "coefficients": {
+            "z": -0.0028,
+            "dz": -0.0682,
+            "speed": 0.0736,
+            "width": -0.1804,
+            "new_valid": 0.0339,
+            "neighbours": -0.0582
+          }
+        },
+        "injected": {
+          "-10": {
+            "test_auc": 0.5644744133795542,
+            "test_auc_ci95": [
+              0.5290185163301164,
+              0.5971670412307329
+            ],
+            "rate_during": 0.13953488372093023,
+            "rate_control": 0.09808853118712274
+          },
+          "0": {
+            "test_auc": 0.69704942941731,
+            "test_auc_ci95": [
+              0.6605423694720405,
+              0.7339089853624678
+            ],
+            "rate_during": 0.27906976744186046,
+            "rate_control": 0.09154929577464789
+          },
+          "5": {
+            "test_auc": 0.7893320312382353,
+            "test_auc_ci95": [
+              0.7562891193121051,
+              0.818795658071092
+            ],
+            "rate_during": 0.3704318936877076,
+            "rate_control": 0.08249496981891348
+          },
+          "10": {
+            "test_auc": 0.8722581461257902,
+            "test_auc_ci95": [
+              0.8546382626209573,
+              0.8897931851265183
+            ],
+            "rate_during": 0.5016611295681063,
+            "rate_control": 0.0789738430583501
+          }
+        }
+      }
+    }
+  }
+}

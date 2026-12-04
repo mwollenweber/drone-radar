@@ -56,7 +56,8 @@ logged as a second row in `alerts.csv`.
 
 A suspected flight must fit the flight envelope: inside the NOPD police
 district boundary, within 3,250 m of a known launch site, low enough for the
-radar beam to reach below 400 ft, and moving no faster than 20 m/s.
+radar beam to reach below 1,097 ft (400 ft above the city's tallest building),
+and moving no faster than 20 m/s.
 
 **Read the confidence.** The held-out test in
 [REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
@@ -97,6 +98,58 @@ control hour either side are counted separately. Read the held-out counts:
 training-day flights were used to fit the model and its threshold. Which days
 were training days is read from the model file, so the replay needs a model
 file written by the current `model` step.
+
+### Allowing for unlogged aircraft, and looking for rotor blades
+
+The flight log lists NOPD's flights, not everything in the air. Two steps
+re-read the cached scans with that in mind:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full unlogged
+.venv/bin/drone-radar --data-dir data/full blades
+```
+
+`unlogged` needs the model file and the `model` step's per-flight table
+(`results/model_flights.csv`). It counts
+each alert once against the flights that could explain it, tests whether
+alerts follow logged flights more than chance, bounds how much unlogged
+objects could be hiding, and describes the alerts nothing explains. It writes
+`results/unlogged.json` and `results/unlogged_alerts.csv`. The bound on hidden
+objects uses `results/model_sensitivity.json` only if the `sensitivity` step ran
+after the `model` step; otherwise it is left out with a warning. Values that are
+infinite or undefined are written as `null`. `blades` asks
+whether echoes under a flight path are spectrally wider while the flight is
+airborne, the one trace rotor blades could leave in this data, and writes
+`results/blade_signature.json`.
+
+### Slow drones and KHDC's surveillance sweeps
+
+Two more steps test what the detector never reads:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full slow
+.venv/bin/drone-radar --data-dir data/full --volume-dir data polar
+```
+
+`slow` repeats the path test with the speed floor removed, for drones that
+hover or fly across the beam: once for echo slower than 1 m/s and once for
+0 to 20 m/s. It needs the cached scans and writes `results/slow_echo.json`.
+
+`polar` reads the surveillance cut of KHDC's two lowest tilts from the raw
+volumes (every raw KHDC volume is read the first time; the result is cached
+under `data/full/polar/`). That cut carries reflectivity free of range
+folding, the dual-polarisation moments, and the radar's record of where its
+clutter and point-target filters acted. The step repeats the path test on
+them, then repeats it with every flight given another flight's path as a
+control, and writes `results/surveillance_cut.json`.
+
+Neither finds a usable detection. `polar` finds one weak, unconfirmed trace:
+the point-target filter fires slightly more often under a flight's own path
+while it is airborne. See
+[REPORT.md](REPORT.md#slow-drones-surveillance-sweeps-and-other-radar-sources),
+which also covers raw pulse data and other radar sources.
+[docs/faa-records-request.md](docs/faa-records-request.md) is a draft request
+for the FAA's airport radar recordings.
 
 ### Rebuilding the model
 
@@ -143,3 +196,10 @@ the latest run only.
 - `src/droneradar/grids.py`, `model.py`: per-gate features, the trained
   detector and its held-out test
 - `src/droneradar/envelope.py`: flight bounds measured from the logged paths
+- `src/droneradar/unlogged.py`, `echoes.py`: the evaluation that treats echoes
+  with no logged flight as unexplained, and the label-free checks on them
+- `src/droneradar/blades.py`: the spectrum-width check for rotor blades
+- `src/droneradar/slow.py`: the path test with the speed floor removed
+- `src/droneradar/polar.py`: KHDC's surveillance sweeps: reflectivity,
+  dual-polarisation moments and the clutter-filter record
+- `docs/`: a draft records request for the FAA's airport radar recordings

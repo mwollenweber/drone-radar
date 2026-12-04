@@ -30,10 +30,10 @@ from droneradar.flights import FlightLog, load_frame, load_paths, logged_epochs
 from droneradar.grids import (
     FEATURE_NAMES,
     FeatureStream,
-    Sector,
     SectorCache,
     SweepGrid,
     collect_wet_starts,
+    flight_gates,
     gate_features,
     inject_target,
     load_scan,
@@ -49,6 +49,19 @@ log = logging.getLogger(__name__)
 
 MODEL_FILE = "monitor_model.json"
 FLIGHTS_FILE = "model_flights.csv"
+
+# What rate_summary reports apart from its permutation test.
+RATE_KEYS = (
+    "flights",
+    "hits_during",
+    "sweeps_during",
+    "rate_during",
+    "hits_control",
+    "sweeps_control",
+    "rate_control",
+    "likelihood_ratio",
+    "likelihood_ratio_ci95",
+)
 
 # One entry per replayed sweep: its time, whether the tracker was armed, the
 # active clusters and the clusters newly alerted on.
@@ -348,8 +361,8 @@ class Dataset:
 
 
 def iter_sweeps(
-    scan_dir: Path, site_id: str, volumes: list[str], wet_starts: np.ndarray
-) -> Iterator[tuple[SweepGrid, np.ndarray, np.ndarray, Any]]:
+    scan_dir: Path, site_id: str, volumes: list[str], wet_starts: np.ndarray, source: Any = None
+) -> Iterator[tuple[Any, np.ndarray, np.ndarray, Any]]:
     """Walk one radar's cached sweeps in time order with their gate features.
 
     Wet sweeps are skipped and do not enter any baseline.
@@ -359,18 +372,20 @@ def iter_sweeps(
         site_id: Radar identifier.
         volumes: Volume file names.
         wet_starts: Sorted start times of wet volumes.
+        source: The function that reads one cached file and the stream that
+            turns its sweeps into features; the Doppler sweeps if omitted.
 
     Yields:
         The sweep, its features, its usable-gate mask and the baseline the
         features were computed against, for every dry sweep
         that has a baseline.
     """
-    stream = FeatureStream()
+    load, stream = source or (load_scan, FeatureStream())
     for name in sorted(volumes, key=nexrad_key_time):
         path = scan_dir / site_id / f"{name}.npz"
         if not path.exists():
             continue
-        for grid in load_scan(path):
+        for grid in load(path):
             if is_wet(np.array([grid.time]), wet_starts)[0]:
                 continue
             result = stream.push(grid)
@@ -378,32 +393,46 @@ def iter_sweeps(
                 yield grid, result[0], result[1], stream.baseline
 
 
-def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) -> np.ndarray:
-    """Rasterise a flight path onto a sector grid, buffered by one cell.
+class BagTable:
+    """Feature rows gathered into one bag per flight and sweep."""
 
-    Args:
-        sector: The grid.
-        site: Radar site.
-        tilt: Nominal elevation angle, degrees.
-        path: Densified path latitudes and longitudes.
+    def __init__(self, width: int) -> None:
+        """Start empty.
 
-    Returns:
-        Boolean grid, all False if the path misses the sector.
-    """
-    azimuth, ground = geometry.azimuth_range(site.latitude, site.longitude, path[0], path[1])
-    spacing = config.RAY_SPACING_DEG[site.site_id]
-    rays = np.rint(geometry.relative_azimuth(azimuth, sector.azimuth[0]) / spacing).astype(int)
-    gates = (
-        geometry.gate_index(
-            geometry.slant_range_m(ground, tilt, site.antenna_msl_m),
-            config.FIRST_GATE_M[site.site_id],
-            site.gate_m,
+        Args:
+            width: Number of feature columns.
+        """
+        self._bags: list[dict[str, Any]] = []
+        self._rows: list[np.ndarray] = [np.empty((0, width))]
+        self._offset = 0
+
+    def add(self, flight: Any, period: str, moment: float, rows: np.ndarray, strict: bool) -> None:
+        """Add the gates of one sweep under one flight's path.
+
+        Args:
+            flight: Row of the flight table.
+            period: ``"during"`` or ``"control"``.
+            moment: Sweep time, Unix seconds.
+            rows: Feature rows of the gates worth scoring.
+            strict: Whether the original strict rule fired at the path.
+        """
+        self._rows.append(rows)
+        self._bags.append(
+            {
+                "flight_id": flight.flight_id,
+                "train": bool(flight.train),
+                "period": period,
+                "time": moment,
+                "row_start": self._offset,
+                "row_end": self._offset + len(rows),
+                "strict_hit": strict,
+            }
         )
-        - sector.gate_lo
-    )
-    return geometry.rasterize(
-        rays, gates, np.ones(rays.size), sector.lat.shape, config.BUFFER_GATES
-    ).buffered
+        self._offset += len(rows)
+
+    def result(self) -> tuple[pd.DataFrame, np.ndarray]:
+        """Return the bag table and the stacked feature rows it indexes into."""
+        return pd.DataFrame(self._bags), np.concatenate(self._rows)
 
 
 def _injected_rows(
@@ -412,7 +441,8 @@ def _injected_rows(
     """Feature rows for a path mask after adding a synthetic target to one of its gates."""
     cells = np.argwhere(mask)
     cell = tuple(cells[rng.integers(len(cells))])
-    speed = float(rng.choice([-1.0, 1.0]) * rng.uniform(config.HIT_MIN_ABS_VELOCITY, 15.0))
+    top = min(15.0, config.MAX_DRONE_SPEED)
+    speed = float(rng.choice([-1.0, 1.0]) * rng.uniform(config.HIT_MIN_ABS_VELOCITY, top))
     fake = inject_target(grid, cell, dbz, speed, width=float(rng.uniform(0.5, 3.0)))
     features, usable = gate_features(fake, *baseline)
     return features[mask & usable]
@@ -441,63 +471,21 @@ def collect_bags(
         slice of feature rows that belong to it and whether the original
         strict rule fired in it; and the stacked feature rows.
     """
-    site = config.RADARS[site_id]
-    cache = SectorCache(site, data.boundary, data.sites)
-    masks: dict[tuple[str, float], np.ndarray] = {}
-    takeoff = data.flights["takeoff"].to_numpy()
-    landing = data.flights["landing"].to_numpy()
-    margin = config.CONTROL_MINUTES * 60.0
-    bags: list[dict[str, Any]] = []
-    rows: list[np.ndarray] = []
-    offset = 0
+    table = BagTable(len(FEATURE_NAMES))
     rng = np.random.default_rng(config.SPLIT_SEED)
-    for grid, features, usable, baseline in iter_sweeps(
-        scan_dir, site_id, volumes, data.wet_starts
+    strict: tuple[Any, Any] = (None, None)
+    for flight, period, mask, (grid, features, usable, baseline) in flight_gates(
+        site_id, data, iter_sweeps(scan_dir, site_id, volumes, data.wet_starts)
     ):
-        found = cache.get(grid.tilt, grid.refl.shape)
-        if found is None:
-            continue
-        sector, eligible = found
-        strict = None
-        for index in np.flatnonzero(
-            (takeoff - margin <= grid.time) & (grid.time <= landing + margin)
-        ):
-            flight = data.flights.iloc[index]
-            period = data.period(flight, grid.time)
-            if not period:
-                continue
-            key = (flight.flight_id, grid.tilt)
-            if key not in masks:
-                masks[key] = (
-                    path_mask(sector, site, grid.tilt, data.paths[flight.flight_id]) & eligible
-                )
-            if not masks[key].any():
-                continue
-            if strict is None:
-                strict = hit_cells(
-                    grid.refl,
-                    grid.velocity,
-                    np.ones(grid.refl.shape, bool),
-                    np.ones(grid.refl.shape),
-                )["strict"]
-            picked = features[masks[key] & usable]
-            if inject_dbz is not None and period == "during":
-                picked = _injected_rows(grid, masks[key], baseline, inject_dbz, rng)
-            rows.append(picked)
-            bags.append(
-                {
-                    "flight_id": flight.flight_id,
-                    "train": bool(flight.train),
-                    "period": period,
-                    "time": grid.time,
-                    "row_start": offset,
-                    "row_end": offset + len(picked),
-                    "strict_hit": bool(strict[masks[key]].any()),
-                }
-            )
-            offset += len(picked)
-    stacked = np.concatenate(rows) if rows else np.empty((0, len(FEATURE_NAMES)))
-    return pd.DataFrame(bags), stacked
+        if strict[0] is not grid:
+            everywhere = np.ones(grid.refl.shape, bool)
+            hits = hit_cells(grid.refl, grid.velocity, everywhere, everywhere * 1.0)
+            strict = (grid, hits["strict"])
+        picked = features[mask & usable]
+        if inject_dbz is not None and period == "during":
+            picked = _injected_rows(grid, mask, baseline, inject_dbz, rng)
+        table.add(flight, period, grid.time, picked, bool(strict[1][mask].any()))
+    return table.result()
 
 
 def per_flight(bags: pd.DataFrame, flag: str) -> pd.DataFrame:
@@ -522,7 +510,7 @@ def per_flight(bags: pd.DataFrame, flag: str) -> pd.DataFrame:
 
 
 def evaluate_path(
-    bags: pd.DataFrame, rows: np.ndarray
+    bags: pd.DataFrame, rows: np.ndarray, names: tuple[str, ...] = FEATURE_NAMES
 ) -> tuple[Logistic, dict[str, Any], pd.DataFrame]:
     """Fit the gate model on training flights and test it on held-out flights.
 
@@ -533,6 +521,7 @@ def evaluate_path(
     Args:
         bags: Output of :func:`collect_bags`.
         rows: Feature rows the bags index into.
+        names: Name of each feature column.
 
     Returns:
         The fitted model, a record of its performance on the test days
@@ -564,7 +553,7 @@ def evaluate_path(
         "train_flights": int(train["flight_id"].nunique()),
         "test_flights": int(test["flight_id"].nunique()),
         "train_rows": int(train_rows.sum()),
-        "coefficients": dict(zip(FEATURE_NAMES, model.weights.round(4).tolist(), strict=True)),
+        "coefficients": dict(zip(names, model.weights.round(4).tolist(), strict=True)),
         "path_threshold": threshold,
         "test_auc": auc(
             test.loc[test["period"] == "during", "score"].to_numpy(),

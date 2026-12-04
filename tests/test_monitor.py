@@ -400,8 +400,8 @@ def test_alert_text_and_record_include_height_velocity_direction():
     calibration = {"TMSY": {"likelihood_ratio": 1.0, "likelihood_ratio_ci95": [0.5, 2.0]}}
     text = monitor.format_alert(cluster, "TMSY", _log(), calibration)
     assert "Height:      between about" in text
-    assert "and 122 m above sea level" in text
-    assert "cap flight at 122 m / 400 ft" in text
+    assert "and 334 m above sea level" in text
+    assert "capped 400 ft above the city's tallest building, 334 m / 1097 ft" in text
     assert "Velocity:    radial 4.2 m/s toward the radar" in text
     assert "Direction:   heading 270 degrees (W)" in text
     record = monitor.alert_record(cluster, "TMSY", _log(), calibration)

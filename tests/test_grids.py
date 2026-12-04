@@ -4,6 +4,8 @@
 # pylint: disable=missing-function-docstring,protected-access
 
 import logging
+from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -190,3 +192,35 @@ def test_scan_to_cache_scans_again_when_the_stored_scan_is_unreadable(
     assert record["error"] == ""
     assert len(calls) == 1
     assert [grid.tilt for grid in grids.load_scan(dest)] == [0.3]
+
+
+def _coded_volume(azimuth, fields):
+    return SimpleNamespace(
+        get_slice=lambda _sweep: slice(0, len(azimuth)),
+        azimuth={"data": np.array(azimuth)},
+        fields={name: {"data": data} for name, data in fields.items()},
+        time={"units": "seconds since 2026-12-03T00:00:00Z", "data": np.arange(len(azimuth)) * 2.0},
+    )
+
+
+def test_sector_fields_keeps_the_stored_value_of_a_coded_field():
+    sector = SimpleNamespace(azimuth=np.array([10.0, 11.0, 12.0]), gate_lo=1, lat=np.zeros((3, 2)))
+    values = np.arange(12.0).reshape(4, 3)
+    masked = np.ma.array(values, mask=values % 2 == 0)
+    volume = _coded_volume([9.0, 10.1, 11.0, 30.0], {"echo": masked, "code": masked})
+    moment, blocks = grids.sector_fields(volume, 0, sector, ("echo", "code"), ("code",))
+    # Radials 1 and 2 serve the first two bins; nothing lies near the third.
+    assert moment == datetime(2026, 12, 3, tzinfo=UTC).timestamp() + 3.0
+    assert np.isnan(blocks["echo"][0, 0]) and blocks["echo"][0, 1] == 5.0
+    assert blocks["code"][0].tolist() == [4.0, 5.0]
+    assert blocks["code"][1].tolist() == [7.0, 8.0]
+    assert np.isnan(blocks["echo"][2]).all() and np.isnan(blocks["code"][2]).all()
+    far = SimpleNamespace(azimuth=np.array([100.0, 101.0]), gate_lo=0, lat=np.zeros((2, 3)))
+    assert grids.sector_fields(volume, 0, far, ("echo",)) is None
+
+
+def test_median_echo_counts_a_censored_sweep_as_empty():
+    refl = np.array([[[4.0, np.nan]], [[8.0, np.nan]], [[np.nan, np.nan]]])
+    found = grids.median_echo(refl)
+    assert found[0, 0] == 4.0
+    assert np.isnan(found[0, 1])

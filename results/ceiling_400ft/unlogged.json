@@ -1,0 +1,1542 @@
+{
+  "generated_utc": "2026-12-04T03:30:21Z",
+  "model_generated_utc": "2026-12-03T17:50:26Z",
+  "max_altitude_m": 121.92,
+  "path_level": {
+    "KHDC": {
+      "model": {
+        "flights": 101,
+        "rate_during": 0.1239193083573487,
+        "rate_control": 0.07373271889400922,
+        "attributable_rate": 0.05418154185843118,
+        "attributable_rate_ci95": [
+          0.003975490430195597,
+          0.10877518696141547
+        ]
+      },
+      "auc": 0.5312866832178265,
+      "auc_ci95": [
+        0.49320218611904115,
+        0.5710157531508421
+      ],
+      "by_unlabelled_share": {
+        "0": {
+          "auc": 0.5312866832178265,
+          "auc_ci95": [
+            0.49320218611904115,
+            0.5710157531508421
+          ],
+          "likelihood_ratio": 1.6806556195965416
+        },
+        "0.1": {
+          "auc": 0.5347629813531405,
+          "auc_ci95": [
+            0.4924468734656013,
+            0.5789063923898244
+          ],
+          "likelihood_ratio": 1.8181601680053692
+        },
+        "0.25": {
+          "auc": 0.5417155776237687,
+          "auc_ci95": [
+            0.49093624815872156,
+            0.5946876708677894
+          ],
+          "likelihood_ratio": 2.173875902772385
+        },
+        "0.5": {
+          "auc": 0.5625733664356529,
+          "auc_ci95": [
+            0.4864043722380823,
+            0.6420315063016842
+          ],
+          "likelihood_ratio": 5.262831359278058
+        },
+        "0.75": {
+          "auc": 0.6251467328713058,
+          "auc_ci95": [
+            0.4728087444761646,
+            0.7840630126033683
+          ],
+          "likelihood_ratio": null
+        }
+      },
+      "by_target_strength_dbz": {
+        "-10": {
+          "injected_auc": 0.8612678829242683,
+          "share_ceiling": 0.2774642341514635,
+          "auc_at_ceiling": 0.543301224239168,
+          "auc_upper_at_ceiling": 0.5982868343789766
+        },
+        "-5": {
+          "injected_auc": 0.8524592891381627,
+          "share_ceiling": 0.2950814217236746,
+          "auc_at_ceiling": 0.5443833999868879,
+          "auc_upper_at_ceiling": 0.6007431997671143
+        },
+        "0": {
+          "injected_auc": 0.8571713784478758,
+          "share_ceiling": 0.28565724310424834,
+          "auc_at_ceiling": 0.5437978588231032,
+          "auc_upper_at_ceiling": 0.5994141152343284
+        },
+        "5": {
+          "injected_auc": 0.9017282590410556,
+          "share_ceiling": 0.19654348191788884,
+          "auc_at_ceiling": 0.5389401075399939,
+          "auc_upper_at_ceiling": 0.5883877989071021
+        },
+        "10": {
+          "injected_auc": 0.9548885384759007,
+          "share_ceiling": 0.09022292304819857,
+          "auc_at_ceiling": 0.5343893949522801,
+          "auc_upper_at_ceiling": 0.5780584111756032
+        },
+        "15": {
+          "injected_auc": 0.9814585108762564,
+          "share_ceiling": 0.0370829782474873,
+          "auc_at_ceiling": 0.5324915673012869,
+          "auc_upper_at_ceiling": 0.5737506467811662
+        }
+      }
+    },
+    "TMSY": {
+      "model": {
+        "flights": 205,
+        "rate_during": 0.0946843853820598,
+        "rate_control": 0.08249496981891348,
+        "attributable_rate": 0.013285393716850261,
+        "attributable_rate_ci95": [
+          -0.025542019645707972,
+          0.056367519073803746
+        ]
+      },
+      "auc": 0.5317536269422249,
+      "auc_ci95": [
+        0.5008669474231432,
+        0.5627644413909753
+      ],
+      "by_unlabelled_share": {
+        "0": {
+          "auc": 0.5317536269422249,
+          "auc_ci95": [
+            0.5008669474231432,
+            0.5627644413909753
+          ],
+          "likelihood_ratio": 1.1477595008508223
+        },
+        "0.1": {
+          "auc": 0.5352818077135832,
+          "auc_ci95": [
+            0.5009632749146036,
+            0.5697382682121946
+          ],
+          "likelihood_ratio": 1.1669176304744817
+        },
+        "0.25": {
+          "auc": 0.5423381692563,
+          "auc_ci95": [
+            0.5011559298975242,
+            0.5836859218546336
+          ],
+          "likelihood_ratio": 1.2072188525405192
+        },
+        "0.5": {
+          "auc": 0.5635072538844499,
+          "auc_ci95": [
+            0.5017338948462864,
+            0.6255288827819505
+          ],
+          "likelihood_ratio": 1.34675540765391
+        },
+        "0.75": {
+          "auc": 0.6270145077688998,
+          "auc_ci95": [
+            0.5034677896925728,
+            0.751057765563901
+          ],
+          "likelihood_ratio": 2.061640346408557
+        }
+      },
+      "by_target_strength_dbz": {
+        "-10": {
+          "injected_auc": 0.5682519448602381,
+          "share_ceiling": 0.8634961102795238,
+          "auc_at_ceiling": 0.7326206748192154,
+          "auc_upper_at_ceiling": 0.959799654936575
+        },
+        "-5": {
+          "injected_auc": 0.6244959024663508,
+          "share_ceiling": 0.7510081950672984,
+          "auc_at_ceiling": 0.6275288034110498,
+          "auc_upper_at_ceiling": 0.7520743259318895
+        },
+        "0": {
+          "injected_auc": 0.6966198735652609,
+          "share_ceiling": 0.6067602528694782,
+          "auc_at_ceiling": 0.5807487726607795,
+          "auc_upper_at_ceiling": 0.6596085895410335
+        },
+        "5": {
+          "injected_auc": 0.7874741362953236,
+          "share_ceiling": 0.4250517274093528,
+          "auc_at_ceiling": 0.5552286674401976,
+          "auc_upper_at_ceiling": 0.6091653708396518
+        },
+        "10": {
+          "injected_auc": 0.8683548726165485,
+          "share_ceiling": 0.26329025476690293,
+          "auc_at_ceiling": 0.5431019504597133,
+          "auc_upper_at_ceiling": 0.5851956171302124
+        },
+        "15": {
+          "injected_auc": 0.9155932162552066,
+          "share_ceiling": 0.16881356748958676,
+          "auc_at_ceiling": 0.5382027734094746,
+          "auc_upper_at_ceiling": 0.5755118694627982
+        }
+      }
+    }
+  },
+  "logged_flights_without_a_path": {
+    "flights": 139,
+    "with_a_launch_point": 130
+  },
+  "alerts": {
+    "total": 510,
+    "by_attribution": {
+      "no logged flight": 505,
+      "logged flight": 5
+    },
+    "by_relation": {
+      "airborne": 3,
+      "just after": 2
+    }
+  },
+  "association": {
+    "all_flights": {
+      "flights": 769,
+      "flights_with_an_armed_sweep_in_their_window": 691,
+      "flights_with_an_alert_at_their_path": 5,
+      "versus_control_hour": {
+        "flights_with_an_alert_at_their_path": 5,
+        "alerts_in_flight_window": 2,
+        "alerts_in_control_hour": 3,
+        "expected_in_flight_window": 2.077331846897064,
+        "p_greater": 0.7252570296048553,
+        "armed_sweeps_flight_window": 7908,
+        "armed_sweeps_control_hour": 11757,
+        "alerts_left_out_no_exposure": 3
+      },
+      "versus_other_days": {
+        "alerts_while_a_flight_was_up": 263,
+        "of_those_at_its_path": 5,
+        "share": 0.019011406844106463,
+        "moved_alerts_while_a_flight_was_up": 2218,
+        "moved_of_those_at_its_path": 34,
+        "moved_share": 0.015329125338142471,
+        "expected_at_path": 4.03155996393147,
+        "p_greater": 0.3773725273976155
+      }
+    },
+    "held_out_flights": {
+      "flights": 323,
+      "flights_with_an_armed_sweep_in_their_window": 291,
+      "flights_with_an_alert_at_their_path": 3,
+      "versus_control_hour": {
+        "flights_with_an_alert_at_their_path": 4,
+        "alerts_in_flight_window": 2,
+        "alerts_in_control_hour": 2,
+        "expected_in_flight_window": 1.7439985135637308,
+        "p_greater": 0.6175399479747304,
+        "armed_sweeps_flight_window": 2822,
+        "armed_sweeps_control_hour": 5502,
+        "alerts_left_out_no_exposure": 1
+      },
+      "versus_other_days": {
+        "alerts_while_a_flight_was_up": 143,
+        "of_those_at_its_path": 3,
+        "share": 0.02097902097902098,
+        "moved_alerts_while_a_flight_was_up": 480,
+        "moved_of_those_at_its_path": 6,
+        "moved_share": 0.0125,
+        "expected_at_path": 1.7875,
+        "p_greater": 0.2656715206186364
+      }
+    }
+  },
+  "candidates": {
+    "unattributed": 505,
+    "under_clear_sky": 104,
+    "under_clear_sky_by_motion": {
+      "stream": 65,
+      "back and forth": 24,
+      "steady course": 15
+    },
+    "by_radar": {
+      "KHDC": {
+        "under_clear_sky": 75,
+        "under_clear_sky_by_motion": {
+          "stream": 49,
+          "back and forth": 14,
+          "steady course": 12
+        }
+      },
+      "TMSY": {
+        "under_clear_sky": 29,
+        "under_clear_sky_by_motion": {
+          "stream": 16,
+          "back and forth": 10,
+          "steady course": 3
+        }
+      }
+    }
+  },
+  "unattributed": {
+    "alerts": 505,
+    "by_day_part": {
+      "groups": {
+        "afternoon": {
+          "alerts": 194,
+          "armed_hours": 359.7,
+          "per_hour": 0.539
+        },
+        "evening": {
+          "alerts": 91,
+          "armed_hours": 301.9,
+          "per_hour": 0.301
+        },
+        "morning": {
+          "alerts": 155,
+          "armed_hours": 116.1,
+          "per_hour": 1.336
+        },
+        "night": {
+          "alerts": 65,
+          "armed_hours": 140.8,
+          "per_hour": 0.462
+        }
+      },
+      "p_same_rate": 8.143428387920223e-36
+    },
+    "by_month": {
+      "groups": {
+        "1": {
+          "alerts": 7,
+          "armed_hours": 22.4,
+          "per_hour": 0.312
+        },
+        "2": {
+          "alerts": 110,
+          "armed_hours": 178.2,
+          "per_hour": 0.617
+        },
+        "3": {
+          "alerts": 27,
+          "armed_hours": 28.8,
+          "per_hour": 0.938
+        },
+        "4": {
+          "alerts": 21,
+          "armed_hours": 81.6,
+          "per_hour": 0.257
+        },
+        "5": {
+          "alerts": 2,
+          "armed_hours": 15.8,
+          "per_hour": 0.127
+        },
+        "6": {
+          "alerts": 5,
+          "armed_hours": 28.6,
+          "per_hour": 0.175
+        },
+        "7": {
+          "alerts": 32,
+          "armed_hours": 35.5,
+          "per_hour": 0.902
+        },
+        "8": {
+          "alerts": 22,
+          "armed_hours": 16.8,
+          "per_hour": 1.313
+        },
+        "9": {
+          "alerts": 40,
+          "armed_hours": 85.1,
+          "per_hour": 0.47
+        },
+        "10": {
+          "alerts": 46,
+          "armed_hours": 192.2,
+          "per_hour": 0.239
+        },
+        "11": {
+          "alerts": 193,
+          "armed_hours": 233.5,
+          "per_hour": 0.827
+        }
+      },
+      "p_same_rate": 5.1799052797578955e-23
+    },
+    "places": {
+      "cells_with_an_alert": 300,
+      "cells": [
+        {
+          "lat": 29.9668,
+          "lon": -90.0684,
+          "alerts": 6,
+          "days": 6,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 30.0092,
+          "lon": -90.099,
+          "alerts": 6,
+          "days": 6,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9957,
+          "lon": -90.069,
+          "alerts": 5,
+          "days": 5,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 29.983,
+          "lon": -90.0829,
+          "alerts": 5,
+          "days": 5,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 29.9577,
+          "lon": -90.0586,
+          "alerts": 4,
+          "days": 3,
+          "radars": "TMSY"
+        },
+        {
+          "lat": 29.9822,
+          "lon": -90.1046,
+          "alerts": 4,
+          "days": 4,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 29.9673,
+          "lon": -90.0738,
+          "alerts": 4,
+          "days": 4,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 30.0272,
+          "lon": -90.104,
+          "alerts": 4,
+          "days": 4,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 30.0276,
+          "lon": -90.0942,
+          "alerts": 4,
+          "days": 4,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9992,
+          "lon": -90.0798,
+          "alerts": 4,
+          "days": 3,
+          "radars": "KHDC/TMSY"
+        }
+      ],
+      "share_in_listed_cells": 0.09108910891089109
+    },
+    "share_within_1km_of_known_site": 0.3445544554455445,
+    "kinematics": {
+      "alerts": 505,
+      "share_hits_all_one_way": 0.8297029702970297,
+      "share_movement_matches_doppler": 0.2316831683168317,
+      "share_one_way_and_matching": 0.1306930693069307,
+      "doppler_vs_movement_spearman": -0.006260856691040415,
+      "doppler_vs_movement_p": 0.8883850584236648
+    },
+    "by_date": {
+      "KHDC": {
+        "dates": 107,
+        "dates_with_an_alert": 37,
+        "share_on_busiest_tenth_of_dates": 0.7328767123287672,
+        "rate_vs_lit_gates_spearman": 0.778133499509628,
+        "rate_vs_lit_gates_p": 6.16021882238118e-23,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 6.0,
+          "p99": 28.0
+        }
+      },
+      "TMSY": {
+        "dates": 88,
+        "dates_with_an_alert": 28,
+        "share_on_busiest_tenth_of_dates": 0.8215962441314554,
+        "rate_vs_lit_gates_spearman": 0.7434205029512618,
+        "rate_vs_lit_gates_p": 1.0842299342791998e-16,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 9.0,
+          "p99": 59.0
+        }
+      }
+    },
+    "crowded_sky": {
+      "alerts_under_crowded_sky": 401,
+      "alerts_under_clear_sky": 104,
+      "share_crowded": 0.7940594059405941
+    },
+    "peak_dbz": {
+      "p10": -12.0,
+      "p50": -3.5,
+      "p90": 0.0
+    },
+    "radial_speed_m_s": {
+      "p10": 1.6666666666666667,
+      "p50": 4.833333333333333,
+      "p90": 12.945
+    },
+    "track_speed_m_s": {
+      "p10": 0.0033894089207111584,
+      "p50": 0.41636049851500484,
+      "p90": 0.8401566791253501
+    },
+    "sky_hits": {
+      "p10": 6.0,
+      "p50": 23.0,
+      "p90": 77.20000000000005
+    }
+  },
+  "unattributed_clear_sky": {
+    "alerts": 104,
+    "by_day_part": {
+      "groups": {
+        "afternoon": {
+          "alerts": 51,
+          "armed_hours": 359.7,
+          "per_hour": 0.142
+        },
+        "evening": {
+          "alerts": 23,
+          "armed_hours": 301.9,
+          "per_hour": 0.076
+        },
+        "morning": {
+          "alerts": 21,
+          "armed_hours": 116.1,
+          "per_hour": 0.181
+        },
+        "night": {
+          "alerts": 9,
+          "armed_hours": 140.8,
+          "per_hour": 0.064
+        }
+      },
+      "p_same_rate": 0.0029456064372508977
+    },
+    "by_month": {
+      "groups": {
+        "1": {
+          "alerts": 3,
+          "armed_hours": 22.4,
+          "per_hour": 0.134
+        },
+        "2": {
+          "alerts": 11,
+          "armed_hours": 178.2,
+          "per_hour": 0.062
+        },
+        "3": {
+          "alerts": 0,
+          "armed_hours": 28.8,
+          "per_hour": 0.0
+        },
+        "4": {
+          "alerts": 7,
+          "armed_hours": 81.6,
+          "per_hour": 0.086
+        },
+        "5": {
+          "alerts": 1,
+          "armed_hours": 15.8,
+          "per_hour": 0.063
+        },
+        "6": {
+          "alerts": 5,
+          "armed_hours": 28.6,
+          "per_hour": 0.175
+        },
+        "7": {
+          "alerts": 4,
+          "armed_hours": 35.5,
+          "per_hour": 0.113
+        },
+        "8": {
+          "alerts": 8,
+          "armed_hours": 16.8,
+          "per_hour": 0.477
+        },
+        "9": {
+          "alerts": 19,
+          "armed_hours": 85.1,
+          "per_hour": 0.223
+        },
+        "10": {
+          "alerts": 20,
+          "armed_hours": 192.2,
+          "per_hour": 0.104
+        },
+        "11": {
+          "alerts": 26,
+          "armed_hours": 233.5,
+          "per_hour": 0.111
+        }
+      },
+      "p_same_rate": 3.458930761395005e-05
+    },
+    "places": {
+      "cells_with_an_alert": 88,
+      "cells": [
+        {
+          "lat": 30.0096,
+          "lon": -90.0898,
+          "alerts": 3,
+          "days": 3,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 29.9734,
+          "lon": -90.1136,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC/TMSY"
+        },
+        {
+          "lat": 29.9693,
+          "lon": -90.1027,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9816,
+          "lon": -90.0825,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 30.0027,
+          "lon": -90.0818,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9947,
+          "lon": -90.1166,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 30.0323,
+          "lon": -90.094,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9954,
+          "lon": -90.104,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9936,
+          "lon": -90.0963,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9873,
+          "lon": -90.0668,
+          "alerts": 2,
+          "days": 2,
+          "radars": "KHDC/TMSY"
+        }
+      ],
+      "share_in_listed_cells": 0.20192307692307693
+    },
+    "share_within_1km_of_known_site": 0.3173076923076923,
+    "kinematics": {
+      "alerts": 104,
+      "share_hits_all_one_way": 0.7692307692307693,
+      "share_movement_matches_doppler": 0.2980769230769231,
+      "share_one_way_and_matching": 0.14423076923076922,
+      "doppler_vs_movement_spearman": 0.09976922574124553,
+      "doppler_vs_movement_p": 0.3136128446137608
+    },
+    "by_date": {
+      "KHDC": {
+        "dates": 107,
+        "dates_with_an_alert": 25,
+        "share_on_busiest_tenth_of_dates": 0.68,
+        "rate_vs_lit_gates_spearman": 0.47789358982802704,
+        "rate_vs_lit_gates_p": 1.9355708872043553e-07,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 6.0,
+          "p99": 28.0
+        }
+      },
+      "TMSY": {
+        "dates": 88,
+        "dates_with_an_alert": 19,
+        "share_on_busiest_tenth_of_dates": 0.6551724137931034,
+        "rate_vs_lit_gates_spearman": 0.5380355466566632,
+        "rate_vs_lit_gates_p": 6.441057166556522e-08,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 9.0,
+          "p99": 59.0
+        }
+      }
+    },
+    "crowded_sky": {
+      "alerts_under_crowded_sky": 0,
+      "alerts_under_clear_sky": 104,
+      "share_crowded": 0.0
+    },
+    "peak_dbz": {
+      "p10": -9.85,
+      "p50": -2.5,
+      "p90": 0.3500000000000014
+    },
+    "radial_speed_m_s": {
+      "p10": 1.5,
+      "p50": 3.291666666666667,
+      "p90": 8.0
+    },
+    "track_speed_m_s": {
+      "p10": 3.9438276905836604e-06,
+      "p50": 0.4559762757837612,
+      "p90": 1.1780314984646398
+    },
+    "sky_hits": {
+      "p10": 2.0,
+      "p50": 6.0,
+      "p90": 10.0
+    }
+  },
+  "attributed": {
+    "alerts": 5,
+    "by_day_part": {
+      "groups": {
+        "afternoon": {
+          "alerts": 4,
+          "armed_hours": 359.7,
+          "per_hour": 0.011
+        },
+        "evening": {
+          "alerts": 1,
+          "armed_hours": 301.9,
+          "per_hour": 0.003
+        },
+        "morning": {
+          "alerts": 0,
+          "armed_hours": 116.1,
+          "per_hour": 0.0
+        },
+        "night": {
+          "alerts": 0,
+          "armed_hours": 140.8,
+          "per_hour": 0.0
+        }
+      },
+      "p_same_rate": 0.286344544559509
+    },
+    "by_month": {
+      "groups": {
+        "1": {
+          "alerts": 0,
+          "armed_hours": 22.4,
+          "per_hour": 0.0
+        },
+        "2": {
+          "alerts": 1,
+          "armed_hours": 178.2,
+          "per_hour": 0.006
+        },
+        "3": {
+          "alerts": 0,
+          "armed_hours": 28.8,
+          "per_hour": 0.0
+        },
+        "4": {
+          "alerts": 0,
+          "armed_hours": 81.6,
+          "per_hour": 0.0
+        },
+        "5": {
+          "alerts": 0,
+          "armed_hours": 15.8,
+          "per_hour": 0.0
+        },
+        "6": {
+          "alerts": 0,
+          "armed_hours": 28.6,
+          "per_hour": 0.0
+        },
+        "7": {
+          "alerts": 0,
+          "armed_hours": 35.5,
+          "per_hour": 0.0
+        },
+        "8": {
+          "alerts": 0,
+          "armed_hours": 16.8,
+          "per_hour": 0.0
+        },
+        "9": {
+          "alerts": 2,
+          "armed_hours": 85.1,
+          "per_hour": 0.023
+        },
+        "10": {
+          "alerts": 0,
+          "armed_hours": 192.2,
+          "per_hour": 0.0
+        },
+        "11": {
+          "alerts": 2,
+          "armed_hours": 233.5,
+          "per_hour": 0.009
+        }
+      },
+      "p_same_rate": 0.6476421656393275
+    },
+    "places": {
+      "cells_with_an_alert": 3,
+      "cells": [
+        {
+          "lat": 29.9564,
+          "lon": -90.0886,
+          "alerts": 2,
+          "days": 1,
+          "radars": "KHDC"
+        },
+        {
+          "lat": 29.9571,
+          "lon": -90.0699,
+          "alerts": 2,
+          "days": 2,
+          "radars": "TMSY"
+        },
+        {
+          "lat": 29.9618,
+          "lon": -90.0706,
+          "alerts": 1,
+          "days": 1,
+          "radars": "TMSY"
+        }
+      ],
+      "share_in_listed_cells": 1.0
+    },
+    "share_within_1km_of_known_site": 1.0,
+    "kinematics": {
+      "alerts": 5,
+      "share_hits_all_one_way": 1.0,
+      "share_movement_matches_doppler": 0.0,
+      "share_one_way_and_matching": 0.0,
+      "doppler_vs_movement_spearman": -0.49999999999999994,
+      "doppler_vs_movement_p": 0.3910022189557703
+    },
+    "by_date": {
+      "KHDC": {
+        "dates": 107,
+        "dates_with_an_alert": 1,
+        "share_on_busiest_tenth_of_dates": 1.0,
+        "rate_vs_lit_gates_spearman": 0.1258166729388806,
+        "rate_vs_lit_gates_p": 0.19659636720454707,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 6.0,
+          "p99": 28.0
+        }
+      },
+      "TMSY": {
+        "dates": 88,
+        "dates_with_an_alert": 3,
+        "share_on_busiest_tenth_of_dates": 1.0,
+        "rate_vs_lit_gates_spearman": 0.23061449346828988,
+        "rate_vs_lit_gates_p": 0.03064507017537574,
+        "lit_gates_per_sweep": {
+          "p50": 0.0,
+          "p90": 9.0,
+          "p99": 59.0
+        }
+      }
+    },
+    "crowded_sky": {
+      "alerts_under_crowded_sky": 4,
+      "alerts_under_clear_sky": 1,
+      "share_crowded": 0.8
+    },
+    "peak_dbz": {
+      "p10": -5.4,
+      "p50": -4.0,
+      "p90": 1.4000000000000004
+    },
+    "radial_speed_m_s": {
+      "p10": 3.473333333333333,
+      "p50": 6.333333333333333,
+      "p90": 9.914285714285715
+    },
+    "track_speed_m_s": {
+      "p10": 0.009512483544027395,
+      "p50": 0.20826084362885566,
+      "p90": 1.0154884768012595
+    },
+    "sky_hits": {
+      "p10": 10.2,
+      "p50": 21.0,
+      "p90": 23.0
+    }
+  },
+  "radars": {
+    "KHDC": {
+      "alerts": 294,
+      "armed_hours": 505.37,
+      "gates_in_envelope": 760,
+      "sweeps": 7967,
+      "by_attribution": {
+        "no logged flight": 292,
+        "logged flight": 2
+      },
+      "if_unattributed_were_drones_like_nopds": {
+        "recall": 0.0029455081001472753,
+        "recall_ci95": [
+          0.0003569139618256524,
+          0.010599330186385852
+        ],
+        "unattributed_alerts": 292,
+        "fewest_flights_needed": 27548.9106259804,
+        "fewest_flights_needed_per_armed_hour": 54.512870430500634,
+        "armed_hours": 505.3652542678515
+      },
+      "unattributed": {
+        "alerts": 292,
+        "by_day_part": {
+          "groups": {
+            "afternoon": {
+              "alerts": 101,
+              "armed_hours": 193.5,
+              "per_hour": 0.522
+            },
+            "evening": {
+              "alerts": 15,
+              "armed_hours": 165.6,
+              "per_hour": 0.091
+            },
+            "morning": {
+              "alerts": 117,
+              "armed_hours": 67.7,
+              "per_hour": 1.728
+            },
+            "night": {
+              "alerts": 59,
+              "armed_hours": 78.6,
+              "per_hour": 0.75
+            }
+          },
+          "p_same_rate": 3.3440153262487065e-49
+        },
+        "by_month": {
+          "groups": {
+            "1": {
+              "alerts": 0,
+              "armed_hours": 12.2,
+              "per_hour": 0.0
+            },
+            "2": {
+              "alerts": 1,
+              "armed_hours": 87.6,
+              "per_hour": 0.011
+            },
+            "3": {
+              "alerts": 23,
+              "armed_hours": 19.5,
+              "per_hour": 1.182
+            },
+            "4": {
+              "alerts": 17,
+              "armed_hours": 51.3,
+              "per_hour": 0.331
+            },
+            "5": {
+              "alerts": 0,
+              "armed_hours": 8.1,
+              "per_hour": 0.0
+            },
+            "6": {
+              "alerts": 5,
+              "armed_hours": 15.1,
+              "per_hour": 0.331
+            },
+            "7": {
+              "alerts": 9,
+              "armed_hours": 18.2,
+              "per_hour": 0.494
+            },
+            "8": {
+              "alerts": 21,
+              "armed_hours": 8.8,
+              "per_hour": 2.373
+            },
+            "9": {
+              "alerts": 31,
+              "armed_hours": 44.1,
+              "per_hour": 0.702
+            },
+            "10": {
+              "alerts": 41,
+              "armed_hours": 105.6,
+              "per_hour": 0.388
+            },
+            "11": {
+              "alerts": 144,
+              "armed_hours": 134.8,
+              "per_hour": 1.068
+            }
+          },
+          "p_same_rate": 4.390133611349527e-36
+        },
+        "places": {
+          "cells_with_an_alert": 206,
+          "cells": [
+            {
+              "lat": 30.0092,
+              "lon": -90.099,
+              "alerts": 6,
+              "days": 6,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 29.9869,
+              "lon": -90.1189,
+              "alerts": 4,
+              "days": 2,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0276,
+              "lon": -90.0942,
+              "alerts": 4,
+              "days": 4,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0317,
+              "lon": -90.0936,
+              "alerts": 3,
+              "days": 3,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0147,
+              "lon": -90.0893,
+              "alerts": 3,
+              "days": 2,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0269,
+              "lon": -90.084,
+              "alerts": 3,
+              "days": 3,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0268,
+              "lon": -90.1033,
+              "alerts": 3,
+              "days": 3,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0136,
+              "lon": -90.048,
+              "alerts": 3,
+              "days": 2,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 30.0228,
+              "lon": -89.9895,
+              "alerts": 3,
+              "days": 3,
+              "radars": "KHDC"
+            },
+            {
+              "lat": 29.9695,
+              "lon": -90.1028,
+              "alerts": 3,
+              "days": 3,
+              "radars": "KHDC"
+            }
+          ],
+          "share_in_listed_cells": 0.11986301369863013
+        },
+        "share_within_1km_of_known_site": 0.3356164383561644,
+        "kinematics": {
+          "alerts": 292,
+          "share_hits_all_one_way": 0.821917808219178,
+          "share_movement_matches_doppler": 0.3424657534246575,
+          "share_one_way_and_matching": 0.2054794520547945,
+          "doppler_vs_movement_spearman": 0.03829953197535145,
+          "doppler_vs_movement_p": 0.5144690755801052
+        },
+        "by_date": {
+          "KHDC": {
+            "dates": 107,
+            "dates_with_an_alert": 37,
+            "share_on_busiest_tenth_of_dates": 0.7328767123287672,
+            "rate_vs_lit_gates_spearman": 0.778133499509628,
+            "rate_vs_lit_gates_p": 6.16021882238118e-23,
+            "lit_gates_per_sweep": {
+              "p50": 0.0,
+              "p90": 6.0,
+              "p99": 28.0
+            }
+          }
+        },
+        "crowded_sky": {
+          "alerts_under_crowded_sky": 217,
+          "alerts_under_clear_sky": 75,
+          "share_crowded": 0.7431506849315068
+        },
+        "peak_dbz": {
+          "p10": -4.0,
+          "p50": -2.5,
+          "p90": -0.5
+        },
+        "radial_speed_m_s": {
+          "p10": 1.5,
+          "p50": 2.8333333333333335,
+          "p90": 6.812500000000007
+        },
+        "track_speed_m_s": {
+          "p10": 0.0010007338050506461,
+          "p50": 0.4116957885235595,
+          "p90": 0.8399847239037078
+        },
+        "sky_hits": {
+          "p10": 5.0,
+          "p50": 19.5,
+          "p90": 48.0
+        }
+      }
+    },
+    "TMSY": {
+      "alerts": 216,
+      "armed_hours": 413.08,
+      "gates_in_envelope": 1738,
+      "sweeps": 5983,
+      "by_attribution": {
+        "no logged flight": 213,
+        "logged flight": 3
+      },
+      "if_unattributed_were_drones_like_nopds": {
+        "recall": 0.005172413793103448,
+        "recall_ci95": [
+          0.001067948909969301,
+          0.015040997418268552
+        ],
+        "unattributed_alerts": 213,
+        "fewest_flights_needed": 14161.29489798952,
+        "fewest_flights_needed_per_armed_hour": 34.28241020351382,
+        "armed_hours": 413.0775757574373
+      },
+      "unattributed": {
+        "alerts": 213,
+        "by_day_part": {
+          "groups": {
+            "afternoon": {
+              "alerts": 93,
+              "armed_hours": 166.2,
+              "per_hour": 0.559
+            },
+            "evening": {
+              "alerts": 76,
+              "armed_hours": 136.3,
+              "per_hour": 0.557
+            },
+            "morning": {
+              "alerts": 38,
+              "armed_hours": 48.4,
+              "per_hour": 0.786
+            },
+            "night": {
+              "alerts": 6,
+              "armed_hours": 62.1,
+              "per_hour": 0.097
+            }
+          },
+          "p_same_rate": 2.1443257269293225e-06
+        },
+        "by_month": {
+          "groups": {
+            "1": {
+              "alerts": 7,
+              "armed_hours": 10.3,
+              "per_hour": 0.682
+            },
+            "2": {
+              "alerts": 109,
+              "armed_hours": 90.6,
+              "per_hour": 1.204
+            },
+            "3": {
+              "alerts": 4,
+              "armed_hours": 9.3,
+              "per_hour": 0.429
+            },
+            "4": {
+              "alerts": 4,
+              "armed_hours": 30.3,
+              "per_hour": 0.132
+            },
+            "5": {
+              "alerts": 2,
+              "armed_hours": 7.7,
+              "per_hour": 0.259
+            },
+            "6": {
+              "alerts": 0,
+              "armed_hours": 13.5,
+              "per_hour": 0.0
+            },
+            "7": {
+              "alerts": 23,
+              "armed_hours": 17.3,
+              "per_hour": 1.333
+            },
+            "8": {
+              "alerts": 1,
+              "armed_hours": 7.9,
+              "per_hour": 0.126
+            },
+            "9": {
+              "alerts": 9,
+              "armed_hours": 41.0,
+              "per_hour": 0.22
+            },
+            "10": {
+              "alerts": 5,
+              "armed_hours": 86.6,
+              "per_hour": 0.058
+            },
+            "11": {
+              "alerts": 49,
+              "armed_hours": 98.7,
+              "per_hour": 0.497
+            }
+          },
+          "p_same_rate": 9.984219755762372e-31
+        },
+        "places": {
+          "cells_with_an_alert": 159,
+          "cells": [
+            {
+              "lat": 29.9577,
+              "lon": -90.0586,
+              "alerts": 4,
+              "days": 3,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9667,
+              "lon": -90.0694,
+              "alerts": 4,
+              "days": 4,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9769,
+              "lon": -90.0639,
+              "alerts": 4,
+              "days": 4,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9959,
+              "lon": -90.0688,
+              "alerts": 4,
+              "days": 4,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9988,
+              "lon": -90.0795,
+              "alerts": 3,
+              "days": 2,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9733,
+              "lon": -90.0521,
+              "alerts": 3,
+              "days": 3,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9839,
+              "lon": -90.0832,
+              "alerts": 3,
+              "days": 3,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9699,
+              "lon": -90.0846,
+              "alerts": 2,
+              "days": 2,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9663,
+              "lon": -90.0732,
+              "alerts": 2,
+              "days": 2,
+              "radars": "TMSY"
+            },
+            {
+              "lat": 29.9739,
+              "lon": -90.0888,
+              "alerts": 2,
+              "days": 2,
+              "radars": "TMSY"
+            }
+          ],
+          "share_in_listed_cells": 0.14553990610328638
+        },
+        "share_within_1km_of_known_site": 0.3568075117370892,
+        "kinematics": {
+          "alerts": 213,
+          "share_hits_all_one_way": 0.8403755868544601,
+          "share_movement_matches_doppler": 0.07981220657276995,
+          "share_one_way_and_matching": 0.028169014084507043,
+          "doppler_vs_movement_spearman": -0.06264224775397884,
+          "doppler_vs_movement_p": 0.3629556429225134
+        },
+        "by_date": {
+          "TMSY": {
+            "dates": 88,
+            "dates_with_an_alert": 28,
+            "share_on_busiest_tenth_of_dates": 0.8215962441314554,
+            "rate_vs_lit_gates_spearman": 0.7434205029512618,
+            "rate_vs_lit_gates_p": 1.0842299342791998e-16,
+            "lit_gates_per_sweep": {
+              "p50": 0.0,
+              "p90": 9.0,
+              "p99": 59.0
+            }
+          }
+        },
+        "crowded_sky": {
+          "alerts_under_crowded_sky": 184,
+          "alerts_under_clear_sky": 29,
+          "share_crowded": 0.863849765258216
+        },
+        "peak_dbz": {
+          "p10": -13.5,
+          "p50": -8.5,
+          "p90": 0.4000000000000057
+        },
+        "radial_speed_m_s": {
+          "p10": 4.0,
+          "p50": 9.875,
+          "p90": 13.822222222222223
+        },
+        "track_speed_m_s": {
+          "p10": 0.07579009536370723,
+          "p50": 0.4163973792504907,
+          "p90": 0.8877207625167675
+        },
+        "sky_hits": {
+          "p10": 9.0,
+          "p50": 31.0,
+          "p90": 107.0
+        }
+      }
+    }
+  },
+  "cross_radar": {
+    "KHDC_confirmed_by_TMSY": {
+      "model_hits": {
+        "hits_in_common_view": 10222,
+        "confirmed": 371,
+        "confirmed_share": 0.03629426726667971,
+        "confirmed_share_shifted": 0.03602881426657589,
+        "shifted_shares": [
+          0.0399,
+          0.0357,
+          0.0341,
+          0.0329,
+          0.0352,
+          0.0313,
+          0.0332,
+          0.037,
+          0.0388,
+          0.0433
+        ],
+        "ratio": 1.0073677972896844,
+        "by_date": {
+          "n_pairs": 79,
+          "mean_difference": -0.00019525107947563838,
+          "p_greater": 0.50546,
+          "p_two_sided": 0.9891
+        }
+      },
+      "model_hits_clear_sky": {
+        "hits_in_common_view": 4011,
+        "confirmed": 143,
+        "confirmed_share": 0.0356519571179257,
+        "confirmed_share_shifted": 0.04441411470328983,
+        "shifted_shares": [
+          0.0372,
+          0.0359,
+          0.0371,
+          0.04,
+          0.0484,
+          0.0406,
+          0.0487,
+          0.0512,
+          0.056,
+          0.0531
+        ],
+        "ratio": 0.8027168245072529,
+        "by_date": {
+          "n_pairs": 78,
+          "mean_difference": -0.0037501509516374106,
+          "p_greater": 0.58624,
+          "p_two_sided": 0.82754
+        }
+      },
+      "strict_rule_hits": {
+        "hits_in_common_view": 82352,
+        "confirmed": 71354,
+        "confirmed_share": 0.8664513308723528,
+        "confirmed_share_shifted": 0.8662407367235118,
+        "shifted_shares": [
+          0.8701,
+          0.8698,
+          0.8712,
+          0.8696,
+          0.8703,
+          0.8622,
+          0.863,
+          0.8609,
+          0.8608,
+          0.8633
+        ],
+        "ratio": 1.0002431127282672,
+        "by_date": {
+          "n_pairs": 88,
+          "mean_difference": -0.0034185862814417327,
+          "p_greater": 0.72601,
+          "p_two_sided": 0.548
+        }
+      }
+    },
+    "TMSY_confirmed_by_KHDC": {
+      "model_hits": {
+        "hits_in_common_view": 13891,
+        "confirmed": 337,
+        "confirmed_share": 0.02426031243251026,
+        "confirmed_share_shifted": 0.02577350607370982,
+        "shifted_shares": [
+          0.0237,
+          0.0239,
+          0.0227,
+          0.0298,
+          0.0252,
+          0.0238,
+          0.0255,
+          0.0255,
+          0.0291,
+          0.0314
+        ],
+        "ratio": 0.9412887933495749,
+        "by_date": {
+          "n_pairs": 65,
+          "mean_difference": -0.004967311709438889,
+          "p_greater": 0.83067,
+          "p_two_sided": 0.33868
+        }
+      },
+      "model_hits_clear_sky": {
+        "hits_in_common_view": 3559,
+        "confirmed": 164,
+        "confirmed_share": 0.04608035965158752,
+        "confirmed_share_shifted": 0.0478816497704983,
+        "shifted_shares": [
+          0.0431,
+          0.0458,
+          0.0442,
+          0.0414,
+          0.044,
+          0.0442,
+          0.0549,
+          0.0481,
+          0.0575,
+          0.0607
+        ],
+        "ratio": 0.9623803664338102,
+        "by_date": {
+          "n_pairs": 65,
+          "mean_difference": -0.002517313177544197,
+          "p_greater": 0.67585,
+          "p_two_sided": 0.64832
+        }
+      },
+      "strict_rule_hits": {
+        "hits_in_common_view": 221761,
+        "confirmed": 126771,
+        "confirmed_share": 0.5716559719698233,
+        "confirmed_share_shifted": 0.57217726332522,
+        "shifted_shares": [
+          0.5735,
+          0.576,
+          0.577,
+          0.5721,
+          0.5669,
+          0.5745,
+          0.5717,
+          0.5716,
+          0.571,
+          0.566
+        ],
+        "ratio": 0.999088933816826,
+        "by_date": {
+          "n_pairs": 88,
+          "mean_difference": -0.0025866423963309027,
+          "p_greater": 0.63918,
+          "p_two_sided": 0.72166
+        }
+      }
+    }
+  }
+}

@@ -235,8 +235,21 @@ PRECIP_HOLD_MIN = 30.0
 # (revised 2026-07-01), paragraph 50(d): "The sUAS shall not be operated above an
 # altitude of 400 feet Above Ground Level (AGL), except in those situations
 # allowed by FAA regulations." 14 CFR 107.51(b) sets the same ceiling, with an
-# exception within 400 feet of a structure that is not modelled here.
-MAX_ALTITUDE_M = 400 * FEET_TO_M
+# exception: within a 400 foot radius of a structure a drone may fly up to 400
+# feet above the structure's top.
+#
+# Until 2026-12-03 the ceiling here was 400 ft and the exception was not
+# modelled. It is now taken at its most generous: 400 ft above the tallest
+# building in New Orleans, applied over the whole city. That building is the
+# Hancock Whitney Center, 701 Poydras Street, 697 ft (212 m). The rule itself
+# only allows the extra height within 400 ft of each structure, so this bound
+# is higher than the law permits almost everywhere; it was chosen so that no
+# lawful flight is left out. `BASE_ALTITUDE_FT` keeps the plain ceiling for
+# comparison.
+BASE_ALTITUDE_FT = 400.0
+TALLEST_BUILDING_FT = 697.0
+MAX_ALTITUDE_FT = TALLEST_BUILDING_FT + BASE_ALTITUDE_FT
+MAX_ALTITUDE_M = MAX_ALTITUDE_FT * FEET_TO_M
 # Beam heights are above mean sea level and the ceiling is above ground. There
 # is no terrain model: the ground over the city is taken as sea level.
 GROUND_MSL_M = 0.0
@@ -251,6 +264,67 @@ FAA_MAX_SPEED_M_S = 87 * 0.514444
 # list of known launch sites, comes from all logged flights, test days included.
 MAX_SITE_DISTANCE_M = 3250.0
 LOWEST_TILTS = {"KHDC": (0.3, 0.5), "TMSY": (0.3, 1.0)}
+
+# --- Unlogged flights (added 2026-12-03, with every result above already known) --
+# The log names NOPD's flights only, so sweeps with no logged flight are
+# unlabelled, not empty. Shares of unlabelled sweeps assumed to hold a real
+# object when restating the AUC and likelihood ratio.
+UNLABELLED_SHARES = (0.0, 0.1, 0.25, 0.5, 0.75)
+# One radar confirms another's hit within this distance, on its sweep nearest
+# in time and no more than this far off. Chance is measured at these shifts.
+CROSS_RADAR_MATCH_M = 750.0
+CROSS_RADAR_MAX_GAP_S = 180.0
+CROSS_RADAR_SHIFTS_MIN = (20, 30, 40, 50, 60)
+# Chance for "an alert at a flight's path" is measured by moving each alert
+# these many days earlier and later and testing it against that day's flights.
+PLACEBO_DAY_SHIFTS = tuple(range(1, 29))
+# A sweep with more gates than this over the score threshold is called a
+# crowded sky: the echo is spread over the watched area, so no single gate can
+# be put down to one aircraft. Chosen on 2026-12-03 with the replay in view (a
+# typical sweep has 2 to 7 such gates); it sorts alerts for description and
+# changes no detection.
+CROWDED_SKY_HITS = 10
+# An echo that is one object on a steady course must move the way its Doppler
+# velocity says: the two may differ by this much (one gate over a cluster
+# window is under 0.5 m/s).
+KINEMATIC_TOLERANCE_M_S = 2.0
+
+# --- Rotor blades (added 2026-12-03, with every result above already known) ---
+# Spectrum widths that count as wide, m/s. Fair-weather echo has a median near
+# 2 m/s and echo with birds near 3 (Fang, Doviak and Melnikov 2004).
+WIDE_SPECTRUM_M_S = (2.0, 4.0, 6.0)
+# A wide, moving echo below this reflectivity is too faint to be a drone's body
+# on the beam axis; it is what blade power alone would look like.
+FAINT_ECHO_DBZ = 5.0
+FAINT_WIDE_M_S = 4.0
+# Blade tip speed of a small quadcopter: 13 cm blades at about 100 revolutions
+# a second (Rahman and Robertson 2018). The fleet's own figures are not known.
+ROTOR_TIP_SPEED_M_S = 82.0
+# Blade echo relative to the body, dB: the range reported between 2.4 and 94 GHz.
+BLADE_TO_BODY_DB = (-10.0, -20.0, -30.0)
+# Largest unambiguous velocity, m/s. KHDC: largest in its files
+# (results/verification.json). TMSY: its files report none; this is its shortest
+# published pulse interval, 600 microseconds, at the nominal wavelength.
+NYQUIST_M_S = {"KHDC": 27.4, "TMSY": 22.2}
+
+# --- slow and hovering drones (droneradar.slow) --------------------------------
+# Chosen on 2026-12-03 before the slow-echo test was first run. An echo counts
+# as raised when it is this far above its gate's median over the past hour
+# (the same margin as POINT_NEIGHBOUR_DB), and as new when its gate held a
+# velocity on at most a quarter of the past hour's sweeps.
+RAISED_ECHO_DB = 6.0
+NEW_ECHO_SHARE = 0.75
+SLOW_INJECT_DBZ = (-10.0, 0.0, 5.0, 10.0)
+
+# --- surveillance cuts (droneradar.polar) ---------------------------------------
+# Radars whose low tilts carry dual-polarisation surveillance sweeps.
+DUAL_POL_RADARS = ("KHDC",)
+# The wrong-place control: how many times every flight is given a path from
+# elsewhere, how far away that path must be, and the resamples of its test.
+# Added on 2026-12-03 after the first surveillance-sweep counts were seen.
+ELSEWHERE_DRAWS = 30
+ELSEWHERE_MIN_M = 2000.0
+ELSEWHERE_RESAMPLES = 20_000
 
 # --- Paths ---------------------------------------------------------------------
 DEFAULT_DATA_DIR = Path("data")

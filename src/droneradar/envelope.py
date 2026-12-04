@@ -26,6 +26,9 @@ SOURCES = {
     "faa": "14 CFR 107.51: groundspeed at most 87 knots (100 mph); altitude at most 400 feet "
     "above ground level, or within 400 feet of a structure and no more than 400 feet above it.",
     "airframe": "Skydio X10 published specifications: maximum horizontal speed 20 m/s (45 mph).",
+    "ceiling": "Ceiling in force: 400 feet above the tallest building in New Orleans, the "
+    "Hancock Whitney Center (697 feet), applied over the whole city. 14 CFR 107.51(b) allows "
+    "the extra height only within 400 feet of a structure, so this is an upper bound.",
     "logs": "Socrata dataset ay9z-ynxz and the ArcGIS path layer record no altitude and no "
     "speed; paths are longitude and latitude only.",
 }
@@ -99,6 +102,7 @@ def summarise(table: pd.DataFrame) -> dict[str, Any]:
     )
     record["bounds"] = {
         "max_altitude_m": config.MAX_ALTITUDE_M,
+        "max_altitude_ft": config.MAX_ALTITUDE_FT,
         "max_speed_m_s": config.MAX_DRONE_SPEED,
         "faa_max_speed_m_s": config.FAA_MAX_SPEED_M_S,
         "max_site_distance_m": config.MAX_SITE_DISTANCE_M,

@@ -209,7 +209,7 @@ def beam_band(cluster: Cluster, site_id: str) -> tuple[float, float]:
 def height_range(cluster: Cluster, site_id: str) -> tuple[float, float, bool]:
     """Height range to report for a cluster, above mean sea level.
 
-    The 400 ft ceiling is above ground and the beam is measured above sea
+    The altitude ceiling is above ground and the beam is measured above sea
     level; the two are compared by taking the ground as sea level
     (:data:`config.MAX_ALTITUDE_MSL_M`).
 
@@ -242,17 +242,17 @@ def describe_height(cluster: Cluster, site_id: str) -> str:
     """
     beam_low, beam_high = beam_band(cluster, site_id)
     low, high, within = height_range(cluster, site_id)
-    ceiling = config.MAX_ALTITUDE_M
+    ceiling, feet = config.MAX_ALTITUDE_M, config.MAX_ALTITUDE_FT
     span = f"beam here spans {beam_low:.0f} to {beam_high:.0f} m above sea level"
     if not within:
         return (
-            f"outside the flight envelope: {span}, above the {ceiling:.0f} m (400 ft) ceiling "
-            "with the ground taken as sea level"
+            f"outside the flight envelope: {span}, above the {ceiling:.0f} m ({feet:.0f} ft) "
+            "ceiling with the ground taken as sea level"
         )
     return (
         f"between about {low:.0f} and {high:.0f} m above sea level "
-        f"({span}; NOPD policy and FAA rules cap flight at {ceiling:.0f} m / 400 ft above "
-        "ground, taken here as sea level)"
+        f"({span}; flight is taken to be capped {config.BASE_ALTITUDE_FT:.0f} ft above the city's "
+        f"tallest building, {ceiling:.0f} m / {feet:.0f} ft, with the ground taken as sea level)"
     )
 
 
