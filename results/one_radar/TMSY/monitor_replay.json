@@ -1,0 +1,108 @@
+{
+  "generated_utc": "2026-12-03T18:18:25Z",
+  "model_generated_utc": "2026-12-03T18:16:55Z",
+  "flights": 769,
+  "volumes_wet": 188,
+  "match_distance_m": 750.0,
+  "just_after_landing_min": 13.0,
+  "radars": {
+    "TMSY": {
+      "threshold": 0.7240060114877355,
+      "volumes": 5525,
+      "sweeps_scored": 6508,
+      "sweeps_armed": 5758,
+      "armed_hours": 424.08,
+      "alerts": 334,
+      "alerts_per_hour": 0.7876,
+      "alerts_training_days": 177,
+      "alerts_held_out_days": 157,
+      "all_flights": {
+        "flights": 769,
+        "flights_scored_airborne": 541,
+        "flights_alerted_airborne": 2,
+        "flights_alerted_airborne_or_just_after": 2,
+        "flights_with_cluster_airborne": 2,
+        "flights_scored_control": 552,
+        "flights_alerted_control": 0,
+        "flights_with_cluster_control": 0,
+        "sweeps_during": 2100,
+        "sweeps_with_cluster_during": 2,
+        "sweeps_control": 5238,
+        "sweeps_with_cluster_control": 0
+      },
+      "held_out_flights": {
+        "flights": 323,
+        "flights_scored_airborne": 213,
+        "flights_alerted_airborne": 1,
+        "flights_alerted_airborne_or_just_after": 1,
+        "flights_with_cluster_airborne": 1,
+        "flights_scored_control": 228,
+        "flights_alerted_control": 0,
+        "flights_with_cluster_control": 0,
+        "sweeps_during": 615,
+        "sweeps_with_cluster_during": 1,
+        "sweeps_control": 2018,
+        "sweeps_with_cluster_control": 0
+      },
+      "training_flights": {
+        "flights": 446,
+        "flights_scored_airborne": 328,
+        "flights_alerted_airborne": 1,
+        "flights_alerted_airborne_or_just_after": 1,
+        "flights_with_cluster_airborne": 1,
+        "flights_scored_control": 324,
+        "flights_alerted_control": 0,
+        "flights_with_cluster_control": 0,
+        "sweeps_during": 1485,
+        "sweeps_with_cluster_during": 1,
+        "sweeps_control": 3220,
+        "sweeps_with_cluster_control": 0
+      }
+    }
+  },
+  "alerts": 334,
+  "either_radar": {
+    "all_flights": {
+      "flights": 769,
+      "flights_scored_airborne": 541,
+      "flights_alerted_airborne": 2,
+      "flights_alerted_airborne_or_just_after": 2,
+      "flights_with_cluster_airborne": 2,
+      "flights_scored_control": 552,
+      "flights_alerted_control": 0,
+      "flights_with_cluster_control": 0,
+      "sweeps_during": 2100,
+      "sweeps_with_cluster_during": 2,
+      "sweeps_control": 5238,
+      "sweeps_with_cluster_control": 0
+    },
+    "held_out_flights": {
+      "flights": 323,
+      "flights_scored_airborne": 213,
+      "flights_alerted_airborne": 1,
+      "flights_alerted_airborne_or_just_after": 1,
+      "flights_with_cluster_airborne": 1,
+      "flights_scored_control": 228,
+      "flights_alerted_control": 0,
+      "flights_with_cluster_control": 0,
+      "sweeps_during": 615,
+      "sweeps_with_cluster_during": 1,
+      "sweeps_control": 2018,
+      "sweeps_with_cluster_control": 0
+    },
+    "training_flights": {
+      "flights": 446,
+      "flights_scored_airborne": 328,
+      "flights_alerted_airborne": 1,
+      "flights_alerted_airborne_or_just_after": 1,
+      "flights_with_cluster_airborne": 1,
+      "flights_scored_control": 324,
+      "flights_alerted_control": 0,
+      "flights_with_cluster_control": 0,
+      "sweeps_during": 1485,
+      "sweeps_with_cluster_during": 1,
+      "sweeps_control": 3220,
+      "sweeps_with_cluster_control": 0
+    }
+  }
+}

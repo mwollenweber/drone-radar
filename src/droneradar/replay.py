@@ -184,6 +184,27 @@ def split_summary(table: pd.DataFrame) -> dict[str, dict[str, int]]:
     }
 
 
+def cached_scans(scan_dir: Path) -> dict[str, tuple[list[str], list[float]]]:
+    """List every radar's cached scans.
+
+    Args:
+        scan_dir: Directory of cached scans, one subdirectory per radar.
+
+    Returns:
+        Radar identifier mapped to the output of :func:`cached_volumes`.
+    """
+    return {
+        path.name: cached_volumes(scan_dir, path.name)
+        for path in sorted(scan_dir.glob("*"))
+        if path.is_dir()
+    }
+
+
+def wet_times(cached: dict[str, tuple[list[str], list[float]]]) -> np.ndarray:
+    """Sorted start times of the wet volumes of every radar in :func:`cached_scans`."""
+    return np.sort(np.array([moment for _, wet in cached.values() for moment in wet]))
+
+
 def model_split(data: Dataset, record: dict[str, Any], site_id: str) -> Dataset:
     """Mark each flight as training or held-out the way one radar's model saw it.
 
@@ -274,11 +295,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     if not calibration:
         raise RuntimeError(f"{model_path} not found or empty; run `drone-radar model` first")
     scan_dir = data_dir / "scan"
-    cached = {
-        path.name: cached_volumes(scan_dir, path.name)
-        for path in sorted(scan_dir.glob("*"))
-        if path.is_dir()
-    }
+    cached = cached_scans(scan_dir)
     sites = [s for s in config.RADARS if s in calibration and cached.get(s, ([], []))[0]]
     if not sites:
         raise RuntimeError(
@@ -287,7 +304,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
         )
     data, _ = load_dataset(data_dir)
     # Rain seen by any radar holds them all, as in the model step and the monitor.
-    data.wet_starts = np.sort(np.array([moment for _, wet in cached.values() for moment in wet]))
+    data.wet_starts = wet_times(cached)
     splits = {site_id: model_split(data, calibration[site_id], site_id) for site_id in sites}
     output: dict[str, Any] = {
         "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),

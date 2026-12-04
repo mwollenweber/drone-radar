@@ -56,7 +56,8 @@ logged as a second row in `alerts.csv`.
 
 A suspected flight must fit the flight envelope: inside the NOPD police
 district boundary, within 3,250 m of a known launch site, low enough for the
-radar beam to reach below 400 ft, and moving no faster than 20 m/s.
+radar beam to reach below 1,097 ft (400 ft above the city's tallest building),
+and moving no faster than 20 m/s.
 
 **Read the confidence.** The held-out test in
 [REPORT.md](REPORT.md#full-log-retest-and-live-monitor) found no usable
@@ -97,6 +98,25 @@ control hour either side are counted separately. Read the held-out counts:
 training-day flights were used to fit the model and its threshold. Which days
 were training days is read from the model file, so the replay needs a model
 file written by the current `model` step.
+
+### Allowing for unlogged aircraft, and looking for rotor blades
+
+The flight log lists NOPD's flights, not everything in the air. Two steps
+re-read the cached scans with that in mind:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full unlogged
+.venv/bin/drone-radar --data-dir data/full blades
+```
+
+`unlogged` needs the model file and the replay's per-flight table. It counts
+each alert once against the flights that could explain it, tests whether
+alerts follow logged flights more than chance, bounds how much unlogged
+objects could be hiding, and describes the alerts nothing explains. It writes
+`results/unlogged.json` and `results/unlogged_alerts.csv`. `blades` asks
+whether echoes under a flight path are spectrally wider while the flight is
+airborne, the one trace rotor blades could leave in this data, and writes
+`results/blade_signature.json`.
 
 ### Rebuilding the model
 
@@ -143,3 +163,6 @@ the latest run only.
 - `src/droneradar/grids.py`, `model.py`: per-gate features, the trained
   detector and its held-out test
 - `src/droneradar/envelope.py`: flight bounds measured from the logged paths
+- `src/droneradar/unlogged.py`, `echoes.py`: the evaluation that treats echoes
+  with no logged flight as unexplained, and the label-free checks on them
+- `src/droneradar/blades.py`: the spectrum-width check for rotor blades

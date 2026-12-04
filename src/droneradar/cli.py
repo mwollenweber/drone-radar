@@ -8,6 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from droneradar import (
+    blades,
     config,
     detect,
     envelope,
@@ -18,6 +19,7 @@ from droneradar import (
     plots,
     radar,
     replay,
+    unlogged,
     verify,
 )
 
@@ -60,6 +62,14 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
         "replay": (
             "replay the monitor over the cached scans; count alerts and the flights they fall on",
             replay.run,
+        ),
+        "unlogged": (
+            "redo the evaluation allowing for flights the log does not list",
+            unlogged.run,
+        ),
+        "blades": (
+            "test whether echoes under a flight are spectrally wider while it is airborne",
+            blades.run,
         ),
     }
 

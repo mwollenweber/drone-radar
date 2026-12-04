@@ -27,12 +27,12 @@
   "flights_with_logged_launch": 607,
   "share_of_flights_within_site_distance": 0.9830949284785435,
   "bounds": {
-    "max_altitude_m": 121.92,
+    "max_altitude_m": 334.36560000000003,
     "max_speed_m_s": 20.0,
     "faa_max_speed_m_s": 44.756628,
     "max_site_distance_m": 3250.0
   },
-  "generated_utc": "2026-12-03T13:25:10Z",
+  "generated_utc": "2026-12-03T18:03:49Z",
   "known_launch_sites": 28,
   "sources": {
     "nopd_policy": "NOPD Operations Manual Chapter 43.5, sUAS / Drones, revised 2026-07-01, paragraph 50(d): 400 feet above ground level ceiling. No speed or distance limit stated.",

@@ -8,6 +8,14 @@ This section is the original 30-flight experiment. A later retest on all 769
 logged flights, with a trained model, reached the same conclusion; see
 [Full-log retest and live monitor](#full-log-retest-and-live-monitor).
 
+A third pass raised the height ceiling to 400 ft above the city's tallest
+building, stopped treating echoes with no logged flight as false alarms,
+looked for rotor-blade signatures and asked whether both radars are worth
+keeping; see
+[Higher ceiling, unlogged aircraft and rotor blades](#higher-ceiling-unlogged-aircraft-and-rotor-blades).
+Where the two earlier sections say "false alarm", read "echo with no logged
+flight": the log does not list everything in the air.
+
 **Null.** On the pre-registered primary comparison, neither radar shows a
 drone signature. Path-consistent moving point echoes appear over the logged
 flight paths about as often when no drone is logged as when one is.
@@ -278,6 +286,11 @@ the cluster window at 13 minutes and the tracker counting only sweeps that can
 hold a hit. The first run, 2026-12-02T19:06:37Z, used 12 minutes and counted
 every sweep; see the last two points under [What changed](#what-changed).
 
+The figures in this section are for a 400 ft ceiling. The files in `results/`
+have since been rebuilt for a 1,097 ft ceiling and no longer hold them; the
+[next section](#higher-ceiling-unlogged-aircraft-and-rotor-blades) sets the
+two side by side.
+
 **Still no usable detection.** With every logged flight ingested, a trained
 model, rain excluded and detections confined to where and how NOPD drones can
 fly, neither radar separates logged flights from the surrounding hour well
@@ -522,7 +535,8 @@ excluded 1 after a rebuild.
 
 - The structure exception to the 400 ft ceiling. Drones may legally fly up to
   400 ft above a nearby structure; that is not modelled, so flights around
-  tall buildings could sit higher than the bound assumes.
+  tall buildings could sit higher than the bound assumes. (The next section
+  models it as an upper bound.)
 - That 14 CFR 107.51 was read from the official source. It was read from a
   mirror (Cornell LII) because eCFR refused automated access.
 - Whether NOPD holds FAA waivers that change these limits. The policy refers
@@ -541,6 +555,440 @@ excluded 1 after a rebuild.
 - The height, speed and heading in an alert. They describe the radar echo; no
   alert has been matched to a known aircraft.
 
+## Higher ceiling, unlogged aircraft and rotor blades
+
+Added 2026-12-03. Runs: model 2026-12-03T17:57:59Z, replay
+2026-12-03T18:58:14Z, unlogged 2026-12-03T18:59:41Z, blades
+2026-12-03T19:00:02Z. The files in `results/`
+are now from these runs. The 400 ft figures in the section above are left as
+written and repeated here wherever the two are compared.
+
+This section changes two assumptions and asks two further questions.
+
+1. **Ceiling.** Drones may fly 400 ft above a building, so the ceiling is
+   raised from 400 ft to 400 ft above the city's tallest building.
+2. **Unlogged aircraft.** The flight log lists NOPD's flights, not everything
+   in the air. Echoes with no logged flight are treated as unexplained, some
+   of them possibly drones, and no longer as false alarms.
+3. **Rotor blades.** Can the radar signature of spinning blades be found in
+   this data?
+4. **Two radars.** Should both be kept?
+
+**Answers.**
+
+- The higher ceiling doubles the gates KHDC can use and changes no
+  conclusion. Neither radar separates logged flights from the hour around
+  them.
+- Allowing for unlogged aircraft does not rescue detection. The alerts do not
+  follow logged flights more than chance predicts, the two radars do not
+  confirm each other, and in bulk the unexplained echoes behave like
+  wind-borne scatter, not aircraft. 77 alerts remain that this data can
+  neither explain nor dismiss.
+- Rotor blades cannot be detected in this data. The reasons are physical and
+  a direct test found nothing.
+- **Keep both radars.** See [Should both radars be kept?](#should-both-radars-be-kept).
+
+### The ceiling
+
+14 CFR 107.51(b) caps flight at 400 ft above ground, or, within 400 ft of a
+structure, at 400 ft above its top. The tallest building in New Orleans is
+the Hancock Whitney Center, 697 ft (212 m). The ceiling is therefore
+697 + 400 = 1,097 ft (334 m), and it is applied to the whole city. That is an
+upper bound: the rule allows it only within 400 ft of that one tower.
+
+| Measure | 400 ft | 1,097 ft |
+|---------|-------:|---------:|
+| Gates that fit the envelope, KHDC 0.3 / 0.5 degrees | 760 / 0 | 1,199 / 298 |
+| Gates that fit the envelope, TMSY 0.3 / 1.0 degrees | 1,738 / 0 | 2,166 / 0 |
+| Held-out flights with a usable path gate, KHDC / TMSY | 101 / 205 | 263 / 205 |
+| Held-out AUC, KHDC | 0.531 (0.493 to 0.571) | 0.519 (0.492 to 0.543) |
+| Held-out AUC, TMSY | 0.532 (0.501 to 0.563) | 0.530 (0.499 to 0.561) |
+| Trained model, held-out, KHDC: airborne / control | 12.4% / 7.4% | 10.9% (90/827) / 8.0% (295/3,690) |
+| Likelihood ratio (95% CI), paired p | 1.67 (1.04 to 2.63), 0.20 | 1.36 (1.00 to 1.81), 0.31 |
+| Trained model, held-out, TMSY: airborne / control | 9.5% / 8.2% | 11.3% (68/602) / 8.9% (177/1,988) |
+| Likelihood ratio (95% CI), paired p | 1.15 (0.73 to 1.68), 0.97 | 1.27 (0.88 to 1.75), 0.36 |
+| Strict rule, all days, KHDC: airborne / control | 15.9% / 16.2% | 20.6% (452/2,193) / 22.7% (1,686/7,416) |
+| Likelihood ratio (95% CI) | 0.98 (0.80 to 1.19) | 0.91 (0.81 to 1.01) |
+| Strict rule, all days, TMSY: airborne / control | 37.6% / 41.0% | 37.5% (676/1,803) / 40.3% (1,986/4,931) |
+| Likelihood ratio (95% CI) | 0.92 (0.83 to 1.00) | 0.93 (0.85 to 1.01) |
+| Score threshold, KHDC / TMSY | 0.6934 / 0.7100 | 0.6113 / 0.7020 |
+| Alerts per hour on held-out days, KHDC / TMSY | 0.65 / 0.74 | 0.84 / 0.98 |
+| Alerts in the replay, KHDC + TMSY | 294 + 216 = 510 | 402 + 262 = 664 |
+| Sweeps with a cluster at a held-out flight's path, KHDC: airborne / control | 2 of 818 / 2 of 3,346 | 3 of 1,247 / 0 of 5,101 |
+| Same, TMSY | 0 of 571 / 0 of 1,764 | 0 of 571 / 0 of 1,764 |
+
+KHDC gains the most because its beam is high: the second tilt now reaches
+298 gates and 162 more held-out flights have a gate that can be scored. Its
+evidence gets weaker, not stronger: the one interval that excluded 1 at
+400 ft (1.67, 1.04 to 2.63) now touches it. The three KHDC sweeps with a
+cluster at a held-out path belong to two flights on one afternoon,
+2026-09-27; the
+city-level likelihood ratio is 8.64 with an interval of 1.00 to 22.44 and a
+paired p of 0.50, so the monitor still applies a ratio of 1 and every alert
+is still labelled "very low".
+
+Synthetic targets at the new ceiling (`results/model_sensitivity.json`):
+
+| Synthetic target | TMSY held-out AUC | KHDC held-out AUC |
+|------------------|------------------:|------------------:|
+| -10 dBZ | 0.56 | 0.87 |
+| -5 dBZ | 0.63 | 0.87 |
+| 0 dBZ | 0.70 | 0.87 |
+| 5 dBZ | 0.79 | 0.91 |
+| 10 dBZ | 0.87 | 0.96 |
+| 15 dBZ | 0.92 | 0.99 |
+
+The KHDC column is still too optimistic to use, for the reason given above.
+
+### Unlogged aircraft
+
+Other drones, helicopters, light aircraft and birds are in this data and are
+on no list. So a "control" sweep is not known to be empty, and an alert with
+no logged flight is not known to be false. Both are unlabelled. This has
+three consequences, taken in turn: the comparisons above are biased toward
+finding nothing, and the size of that bias can be bounded; alerts have to be
+counted once each against the flights that could explain them; and the
+alerts nothing explains have to be examined with tests that need no log.
+Everything here is written by `drone-radar unlogged` to
+`results/unlogged.json` and `results/unlogged_alerts.csv`.
+
+#### How much could unlogged objects be hiding?
+
+If a share *s* of control sweeps holds a real object as visible as an NOPD
+drone, the true AUC is (observed - s/2) / (1 - s).
+
+| Share of control sweeps holding a real object | KHDC AUC | TMSY AUC |
+|----------------------------------------------:|---------:|---------:|
+| 0 (as reported above) | 0.519 (0.492 to 0.543) | 0.530 (0.499 to 0.561) |
+| 10% | 0.521 (0.491 to 0.547) | 0.533 (0.499 to 0.568) |
+| 25% | 0.526 (0.489 to 0.557) | 0.540 (0.498 to 0.581) |
+| 50% | 0.539 (0.483 to 0.585) | 0.559 (0.498 to 0.622) |
+| 75% | 0.577 (0.466 to 0.671) | 0.619 (0.495 to 0.743) |
+
+The share cannot be anything. A synthetic target is told apart from the
+control sweeps with a known AUC, and that could not happen if more than
+2 x (1 - that AUC) of the control sweeps already held an object as strong.
+On TMSY:
+
+| Object strength | Most control sweeps that could hold one | AUC if they all did (upper 95%) |
+|----------------:|----------------------------------------:|--------------------------------:|
+| 15 dBZ | 17% | 0.536 (0.573) |
+| 10 dBZ | 26% | 0.540 (0.583) |
+| 5 dBZ | 42% | 0.551 (0.604) |
+| 0 dBZ | 60% | 0.575 (0.653) |
+| -5 dBZ | 74% | 0.613 (0.732) |
+| -10 dBZ | 87% | 0.729 (0.970) |
+
+For objects as bright as the radar equation predicts a drone's body to be
+(5 dBZ and up), the null result survives the worst contamination the data
+allows. For objects at -5 dBZ and below it does not: the sky could be full
+of them and this method would not know. KHDC gives 0.526 or less at every
+strength, but rests on its optimistic synthetic test.
+
+A second measure asks what share of airborne sweeps show the logged drone
+itself, whatever the background is: (airborne rate - control rate) /
+(1 - control rate). KHDC 3.1% (0.0% to 6.6%); TMSY 2.6% (-1.3% to 6.8%). At
+400 ft: 5.4% (0.4% to 10.9%) and 1.3% (-2.6% to 5.6%). At most about one
+airborne sweep in fifteen shows the drone.
+
+#### Do alerts follow logged flights?
+
+Each alert is counted once. It is put down to a logged flight if it lies
+within 750 m of the flight's path while the flight is airborne or in the 13
+minutes after it lands.
+
+| | All flights | Held-out flights |
+|---|---:|---:|
+| Alerts | 664 | |
+| At a logged flight (airborne / just after) | 6 (3 / 3) | |
+| With no logged flight | 658 | |
+| Flights with an armed sweep in their window | 692 | 291 |
+| Flights with an alert at their path | 6 | 4 |
+| Alerts in flight windows / control hours; expected in flight windows by exposure | 3 / 1; 2.5 | 3 / 0; 2.2 |
+| p, flight window against control hour | 0.54 | 0.40 |
+| Alerts raised while a flight was up; of those at its path | 366; 6 (1.64%) | 199; 4 (2.01%) |
+| Same with every alert moved 1 to 28 days either way | 2,340; 34 (1.45%) | 482; 4 (0.83%) |
+| Expected at the path by chance; p | 5.3; 0.44 | 1.7; 0.085 |
+
+Six alerts fall on logged flights where chance predicts five. A recount from
+the raw files alone, sharing no code with the package, gives the same 6 of
+366 and 34 of 2,340, and the answer does not depend on the 750 m radius:
+2 against 1.4 expected at 375 m, 20 against 16.7 at 1,500 m, 58 against 59.6
+at 3,000 m.
+
+The replay table above this section counts flights, not alerts. At the new
+ceiling it shows 9 flight-radar pairs with an alert while airborne or just
+after, against 1 in a control hour, which looks like a signal. It is the same
+6 alerts: one alert is counted for every concurrent flight near it, and a
+control hour is not counted while another flight is up.
+
+#### Could the unexplained alerts be unlogged drones?
+
+Four checks that need no flight log.
+
+**The numbers do not add up.** The alert rule found 3 of 680 logged flights
+on KHDC and 3 of 580 on TMSY: at most 1.3% and 1.5% (upper 95% bounds). If
+the 399 and 259 unexplained alerts were drones like NOPD's, they would imply
+at least 31,000 flights in KHDC's 508 armed hours (61 an hour) and 17,200 in
+TMSY's 413 (42 an hour). So the alerts are either not drones, or objects far
+more visible than NOPD's drones.
+
+**The two radars do not confirm each other.** A real object in both radars'
+view should be seen by both. A hit counts as confirmed if the other radar
+has a hit within 3 minutes and 750 m, plus 20 m/s for the time between them.
+Chance is the same count with the other radar's hits moved 20 to 60 minutes.
+
+| Hits | Confirmed | At shifted times | Ratio |
+|------|----------:|-----------------:|------:|
+| KHDC model hits, by TMSY | 7.24% (1,598 of 22,071) | 7.03% | 1.03 |
+| KHDC model hits under a clear sky | 6.49% (780 of 12,015) | 6.86% | 0.95 |
+| TMSY model hits, by KHDC | 6.97% (1,623 of 23,296) | 6.35% | 1.10 |
+| TMSY model hits under a clear sky | 7.03% (390 of 5,546) | 6.69% | 1.05 |
+
+No by-date test is significant (smallest one-sided p 0.14).
+
+**They do not move like aircraft.** An alert needs hits on 3 sweeps within
+500 m, each with a radial speed of at least 1 m/s. Unexplained alerts have a
+median Doppler speed of 4.4 m/s (KHDC) and 10.6 m/s (TMSY), yet their
+positions drift at 0.41 and 0.42 m/s. About four in five have every hit
+moving the same way along the beam (79% and 82%), but in only 24% and 7%
+does the position move as the Doppler says, and Doppler and movement are
+uncorrelated (Spearman 0.03 and 0.00). Echo is passing through a fixed
+place; nothing is travelling. The tracker also cannot alert on anything that
+simply flies across the city, because that leaves no 3 hits within 500 m.
+
+**They come in crowds.** The busiest tenth of dates holds 59% (KHDC) and 84%
+(TMSY) of the alerts. A date's alert rate tracks how many gates are over
+threshold per sweep (Spearman 0.74 and 0.69), and 74% of alerts are raised
+on a sweep with more than 10 such gates (65% and 88%). KHDC alerts peak in
+the morning (1.95 an hour) and at night (1.49) against 0.49 in the afternoon
+and 0.33 in the evening; TMSY runs 1.06, 0.21, 0.64 and 0.65. KHDC's rate is
+4.97 an hour in August and 2.85 in March against 0.38 in October. No place
+collects them: 382 cells 500 m across hold an alert and the ten busiest
+hold 8%. Median peak strength is -2.0 dBZ on KHDC and -7.5 dBZ on TMSY.
+
+**What is left.** 171 of the 658 were raised under a clear sky (10 or fewer
+gates over threshold). Sorted by motion:
+
+| | KHDC | TMSY | Both |
+|---|---:|---:|---:|
+| Unexplained alerts | 399 | 259 | 658 |
+| Under a clear sky | 140 | 31 | 171 |
+| Stream: hits all one way, position not following | 80 | 14 | 94 |
+| Back and forth: hits in both directions | 41 | 13 | 54 |
+| Steady course: hits one way, position following | 19 | 4 | 23 |
+
+The 54 and the 23 are what a loitering drone, a circling bird or a slow
+aircraft on a line would look like. They are also what noise looks like.
+They are listed in `results/unlogged_alerts.csv` with their place, time and
+motion. This data cannot say which of them, if any, is a drone.
+
+The six alerts at logged flights look no different from the rest: all six
+have hits moving one way with a position that does not follow, and five were
+raised under a crowded sky.
+
+### Rotor blades
+
+**No.** Spinning blades do make a distinctive radar signature, and it cannot
+be seen with these two radars' public data.
+
+What the signature is, from the published measurements:
+
+- Blades flash once per half turn and spread part of the echo across a wide
+  band of Doppler shifts. A small quadcopter's blade tips move at about
+  80 m/s (13 cm blades at about 100 turns a second). That spreads the blade
+  echo over +/-1,640 Hz at KHDC's wavelength and +/-3,080 Hz at TMSY's.
+- The blade echo is weak: 20 to 40 dB below the body at 24 and 94 GHz. At
+  S-band, KHDC's band, one study reports that plastic rotors are close to
+  invisible to radar and could detect no rotor modulation from a
+  plastic-bladed drone at 0.3 to 0.4 km. Carbon blades are stronger. The
+  fleet's blade material is not known.
+- Every radar that has shown it sampled the echo thousands of times a second
+  or stared at the drone for seconds, with the pulse-by-pulse signal kept:
+  10,000 pulses a second at 0.3 to 1.5 km; within 170 m at 24 and 94 GHz;
+  and, the longest range found at S-band, a hovering six-rotor with 53 cm
+  carbon propellers at 9 km, in a fixed 1.8 degree beam, from 2 seconds of
+  signal. No published detection of a small drone's rotors with NEXRAD or a
+  TDWR was found.
+
+Why these radars cannot do it:
+
+- **They sample too slowly.** KHDC can represent +/-548 Hz of Doppler and
+  TMSY +/-833 Hz. The blade spread is 3.0 and 3.7 times wider, so it folds
+  over the whole interval and reaches the processor looking like noise.
+- **They do not look long enough.** The beam passes a gate in about 50 ms.
+- **The public files hold no pulses.** Level II is three numbers per gate
+  (reflectivity, velocity, spectrum width; KHDC adds dual polarisation). The
+  pulse data (Level I) is not collected routinely, only for cases the Radar
+  Operations Center selects. None is known to be public for a TDWR.
+- **Both processors edit out isolated strong echoes before publishing.**
+  The TDWR interpolates over point targets in its published data. The
+  WSR-88D compares each gate with its neighbours and, where it finds point
+  clutter, discards the gate and interpolates. The thresholds were not
+  found. A drone bright enough to stand out may be removed at the source,
+  and the synthetic targets above, added after that step, overstate
+  sensitivity to bright targets.
+- **The one trace left is not unique.** Folded blade power can only raise
+  spectrum width. Blade power 10, 20 and 30 dB below the body adds 3.8, 1.2
+  and 0.4 m/s on KHDC and 3.1, 1.0 and 0.3 m/s on TMSY. Receiver noise at a
+  signal-to-noise ratio of 10, 20 and 30 dB does exactly the same. WSR-88D
+  width has a standard error near 1.4 m/s at its 3.5 dB threshold and is
+  stored in 0.5 m/s steps, and fair-weather echo with birds has a median
+  width near 3 m/s.
+
+The direct test (`drone-radar blades`, `results/blade_signature.json`): among
+the echoes the detector scores under each flight path, are they spectrally
+wider while the flight is airborne than in the hour around it?
+
+| Radar | Sweeps with | Airborne | Control hour | Likelihood ratio (95% CI) | Paired p (two-sided) |
+|-------|-------------|---------:|-------------:|--------------------------:|---------------------:|
+| KHDC | any scored echo | 46.5% (1,020/2,193) | 49.6% (3,681/7,416) | 0.94 (0.87 to 1.01) | 0.56 |
+| KHDC | width of 2 m/s or more | 39.5% (866) | 42.5% (3,150) | 0.93 (0.85 to 1.01) | 0.65 |
+| KHDC | width of 4 m/s or more | 28.5% (626) | 33.8% (2,510) | 0.84 (0.76 to 0.93) | 0.11 |
+| KHDC | width of 6 m/s or more | 19.1% (419) | 24.3% (1,800) | 0.79 (0.70 to 0.88) | 0.047 |
+| KHDC | faint (under 5 dBZ) and 4 m/s or more | 21.2% (466) | 24.6% (1,828) | 0.86 (0.77 to 0.96) | 0.47 |
+| TMSY | any scored echo | 96.3% (1,737/1,803) | 96.4% (4,752/4,931) | 1.00 (0.99 to 1.01) | 0.015 |
+| TMSY | width of 2 m/s or more | 84.3% (1,520) | 84.3% (4,156) | 1.00 (0.96 to 1.04) | 0.16 |
+| TMSY | width of 4 m/s or more | 5.1% (92) | 6.1% (302) | 0.83 (0.65 to 1.08) | 0.19 |
+| TMSY | width of 6 m/s or more | 0 | 0 | | |
+| TMSY | faint (under 5 dBZ) and 4 m/s or more | 4.3% (77) | 5.4% (266) | 0.79 (0.60 to 1.07) | 0.31 |
+
+Mean width of those echoes, per flight: KHDC 3.17 m/s airborne against 3.19
+(332 flights, p 0.84); TMSY 2.00 against 2.02 (466 flights, p 0.28).
+
+No row shows wider echo while a drone is airborne. On KHDC wide echo is
+less common during flights. One row is nominally significant the other way
+round: on TMSY the per-flight share of sweeps with any scored echo is 1.6
+points higher while airborne (p 0.015). The pooled rates are equal, an echo
+is present on 96% of sweeps either way, it is one of twelve tests, and it
+says nothing about width.
+
+What would be needed: the pulse-by-pulse signal from a radar within a few
+kilometres that samples several thousand times a second or holds its beam
+still, which is what purpose-built drone-detection radars do.
+
+### Should both radars be kept?
+
+**Yes. Keep both.** Not because two radars find more drones than one. They
+find none, and they do not confirm each other. Keep both because each does
+something the other cannot, and dropping either makes the remaining result
+less trustworthy.
+
+| | KHDC (WSR-88D, 67 to 73 km away) | TMSY (TDWR, 25 to 39 km away) |
+|---|---|---|
+| Detects logged flights | No: AUC 0.519 (0.492 to 0.543) | No: AUC 0.530 (0.499 to 0.561) |
+| Alerts at a logged flight | 3 of 402 | 3 of 262 |
+| Flights it can score while airborne | 650 | 532 |
+| Gates in the envelope, 400 ft / 1,097 ft | 760 / 1,497 | 1,738 / 2,166 |
+| Where its lowest beam sits over the flights | Centre at 659 to 742 m, above both ceilings; only its lower edge reaches down | Centre at 195 to 324 m, inside the 1,097 ft ceiling |
+| Average time between scored sweeps | 2.8 minutes | 4.7 minutes |
+| Wet volumes flagged | 438 of 626 | 188 of 626 |
+| Dual polarisation | Yes | No |
+| Pulse data obtainable | Only by arrangement | Not known to exist publicly |
+| Raw volumes on disk | 48 GB | 7.4 GB |
+
+- **KHDC keeps TMSY honest about rain.** Run alone, TMSY shows its best
+  result of any run: 12.7% (77/605) against 8.8% (185/2,103), likelihood
+  ratio 1.44 (1.01 to 1.98), AUC 0.545 (0.508 to 0.580). With KHDC's rain
+  flags applied that shrinks to 1.27 (0.88 to 1.75). In the periods only
+  KHDC flags as wet, TMSY alone raises 4.83 alerts an hour (33 in 6.8 hours)
+  against 0.72 otherwise (301 in 417.3 hours). Without KHDC, the report
+  would have claimed a detection that is more likely weather. The reverse
+  effect is small: TMSY's flags cover 1.3% of KHDC's sweeps, 0.94 alerts an
+  hour against 0.66.
+- **TMSY is the only beam low enough.** NOPD's policy ceiling is 400 ft
+  (122 m). Over the 30 flights measured in the first experiment, TMSY's beam
+  centre is 73 to 202 m above that and KHDC's is 537 to 620 m above it. KHDC
+  alone gives AUC 0.515 (0.491 to 0.541) and a likelihood ratio of 1.16
+  (0.88 to 1.54).
+- **They cover different air.** The higher ceiling adds 737 gates on KHDC
+  and 428 on TMSY. If drones do fly high near tall buildings, KHDC is the
+  radar better placed to see it.
+- **Only KHDC leaves a way forward.** Dual polarisation and any chance of
+  pulse data exist only there.
+- **Keeping both costs almost nothing.** The 56 GB of raw volumes can be
+  deleted once scanned; the scan cache for both radars is 482 MB.
+
+Two things not to do. Do not read agreement between the radars as
+confirmation: it happens at the chance rate. And do not judge either radar
+from a one-radar run: each one's result changes when the other's rain flags
+are taken away.
+
+### Inference
+
+- **The unexplained echoes are mostly wind-borne scatter: insects, birds or
+  light drizzle below the rain threshold.** This rests on the bunching by
+  date, season and time of day, the crowded skies, the weak strengths and
+  the lack of movement. No bird, insect or weather observation was used to
+  check it.
+- **KHDC's morning and night peaks fit migrating or roosting birds and
+  insects**, which are densest then, but so might temperature inversions
+  that bend the beam toward the ground.
+- **Wide echo is rarer during flights on KHDC probably because flights are
+  launched in calmer air**, not because of anything the drone does.
+- **A hovering drone is the case most likely to be hidden.** Its body has no
+  radial speed and is filtered with the ground clutter, so only blade power
+  would survive, and at S-band that may be nothing.
+
+### Not verified
+
+- That NOPD flies above 400 ft at all. The ceiling is an assumption.
+- That the Hancock Whitney Center's 697 ft is its roof and not a spire, and
+  the heights of other buildings. No building data was used.
+- What any unexplained alert is. No Remote ID receiver, aircraft transponder
+  record, helicopter log, bird or insect data was used. Any of them would
+  turn some unlabelled alerts into labelled ones.
+- The thresholds of either radar's point-target filter, and that the
+  WSR-88D's filter, described in a 2006 report, still runs unchanged.
+- The fleet's rotor size, speed and blade material. The tip speed is a
+  DJI Phantom's.
+- TMSY's largest unambiguous velocity. Its files report none; 22.2 m/s is
+  its shortest published pulse interval at the nominal wavelength.
+- Dual polarisation. KHDC's differential reflectivity and correlation
+  coefficient are not in the scan cache and were not tested.
+- The rain-flag tally under "KHDC keeps TMSY honest" and the recount from
+  raw files. Both were one-off scripts, not pipeline steps. The one-radar
+  runs are in `results/one_radar/`.
+- The blade test was chosen after the detection results were known and
+  after a first look at nine variants per radar, none of which showed wider
+  echo during flights.
+- Sources read in full for this section: Rahman and Robertson 2018; Torvik,
+  Olsen and Griffiths 2016; Cai, Krasnov and Yarovoy 2019 (measurement
+  section); Cho 2010 (point-target and width sections); Torres and Zrnic
+  2006 (strong-point section); Fang, Doviak and Melnikov 2004 (error
+  sections); the ROC's technical-information sheet and Level I page. The
+  statement that no NEXRAD or TDWR rotor detection has been published rests
+  on a literature search, which cannot prove absence.
+
+### Sources
+
+- Hancock Whitney Center height:
+  <https://en.wikipedia.org/wiki/List_of_tallest_buildings_in_New_Orleans>,
+  <https://en.wikipedia.org/wiki/Hancock_Whitney_Center>,
+  <https://www.skyscrapercenter.com/building/hancock-whitney-center/1405>
+- Rahman and Robertson, "Radar micro-Doppler signatures of drones and birds
+  at K-band and W-band", 2018:
+  <https://pmc.ncbi.nlm.nih.gov/articles/PMC6255807/>
+- Torvik, Olsen and Griffiths, "Classification of Birds and UAVs Based on
+  Radar Polarimetry", 2016:
+  <https://discovery.ucl.ac.uk/1533719/1/Griffiths-H_classification%20of%20birds%20and%20UAVs_aam.pdf>
+- Cai, Krasnov and Yarovoy, "Simulation of Radar Micro-Doppler Patterns for
+  Multi-Propeller Drones", 2019:
+  <https://okrasnov.github.io/pdf/YCai-etal-2019-RADAR.pdf>
+- Cho, "Signal Processing Algorithms for the Terminal Doppler Weather Radar:
+  Build 2", MIT Lincoln Laboratory ATC-363, 2010:
+  <https://www.ll.mit.edu/sites/default/files/publication/doc/2018-12/Cho_2010_ATC-363_WW-20740.pdf>
+- Torres and Zrnic, "Signal Design and Processing Techniques for WSR-88D
+  Ambiguity Resolution, Part 10", NSSL, 2006:
+  <https://www.nssl.noaa.gov/publications/rv-ambiguity/Report_10.pdf>
+- Fang, Doviak and Melnikov, "Spectrum Width Measured by WSR-88D: Error
+  Sources and Statistics of Various Weather Phenomena", 2004:
+  <https://downloads.psl.noaa.gov/BLO/Air-Sea/JAGTurb/fang_WSR881520-0426%25282004%2529021%253C0888%253Aswmbwe%253E2%252E0%252Eco%253B2.pdf>
+- Radar Operations Center, "NEXRAD Technical Information":
+  <https://roc.noaa.gov/public-documents/wsr88d/NEXRAD-Technical-Information.pdf>
+- Radar Operations Center, Level I data:
+  <https://www.roc.noaa.gov/level-one-data-types.php>
+
 ## Files
 
 - `results/monitor_model.json`: the trained models, thresholds, bounds and
@@ -553,6 +1001,14 @@ excluded 1 after a rebuild.
   alerts raised, and the flights with an alert at their path.
 - `results/flight_envelope.json`: speed and reach measured from the logged
   paths, with the sources for each bound.
+- `results/unlogged.json`, `results/unlogged_alerts.csv`: the evaluation that
+  allows for aircraft the log does not list (`drone-radar unlogged`), and
+  every replayed alert with what could explain it and how it moved.
+- `results/blade_signature.json`: the spectrum-width check for rotor blades
+  (`drone-radar blades`).
+- `results/ceiling_400ft/`: the same two outputs for the 400 ft ceiling.
+- `results/one_radar/KHDC/`, `results/one_radar/TMSY/`: model, replay and the
+  same two outputs with one radar run alone (`--radars`).
 
 - `results/flights.csv`: one row per sampled flight, with geometry, expected
   dBZ, sweep counts, hit counts and rates per radar and period.

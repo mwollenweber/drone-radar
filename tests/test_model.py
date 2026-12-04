@@ -334,7 +334,7 @@ def test_sector_cache_applies_distance_and_height_bounds():
     assert distance.max() <= config.MAX_SITE_DISTANCE_M * 1.01
     high = cache.coverage(1.0)
     assert high["city_gates"] > 0
-    assert high["eligible_gates"] == 0  # the 1.0 degree beam is entirely above 400 ft here
+    assert high["eligible_gates"] == 0  # the 1.0 degree beam is entirely above the ceiling here
     assert cache.coverage(0.3)["eligible_gates"] == int(eligible.sum())
     assert cache.get(0.3, (1, 1)) is None
 
@@ -381,7 +381,8 @@ def test_flight_measures_and_envelope_summary():
     assert record["flights_with_logged_launch"] == 1
     assert record["max_from_launch_m"]["p100"] == pytest.approx(2000.0, rel=0.01)
     assert record["share_of_flights_within_site_distance"] == 1.0
-    assert record["bounds"]["max_altitude_m"] == pytest.approx(121.92)
+    assert record["bounds"]["max_altitude_m"] == pytest.approx((697 + 400) * 0.3048)
+    assert record["bounds"]["max_altitude_ft"] == 1097.0
     assert record["bounds"]["max_speed_m_s"] == 20.0
 
 
