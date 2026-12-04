@@ -238,6 +238,8 @@ two, and a large machine that exists only while a radar analysis runs.
 - `src/droneradar/slow.py`: the path test with the speed floor removed
 - `src/droneradar/polar.py`: KHDC's surveillance sweeps: reflectivity,
   dual-polarisation moments and the clutter-filter record
+- `src/droneradar/notify.py`: passes each alert the monitor prints to an AWS
+  notification topic, which emails it
 - `src/droneradar/tais.py`, `swim.py`: the FAA terminal-track trial: reading
   the feed, and the summary and comparison with logged flights
 - `docs/`: a draft records request for the FAA's airport radar recordings

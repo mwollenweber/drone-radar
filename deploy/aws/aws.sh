@@ -12,8 +12,10 @@
 #                         nothing else, from the server's own address only
 #   aws.sh fixed-address  give the server an address that never changes (create and
 #                         server-key do this themselves)
+#   aws.sh alerts-to ADDRESS  email each of the monitor's alerts to this address
+#   aws.sh alerts-test    send a test message the same way
 #   aws.sh seed           copy what the laptop has recorded so far
-#   aws.sh start [name]   start both services, or "recorder" or "monitor"; a started
+#   aws.sh start [name]   start the services, or "recorder", "monitor" or "alerts"; a started
 #                         service also comes back when the server restarts
 #   aws.sh stop [name]    stop them, and keep them stopped
 #   aws.sh status         are they running, and what they last said
@@ -139,8 +141,9 @@ units() {
   case "${1:-all}" in
     recorder) echo swim-record.service ;;
     monitor) echo radar-monitor.service ;;
-    all) echo swim-record.service radar-monitor.service ;;
-    *) echo "aws.sh: say recorder or monitor" >&2; exit 2 ;;
+    alerts) echo alert-notify.service ;;
+    all) echo swim-record.service radar-monitor.service alert-notify.service ;;
+    *) echo "aws.sh: say recorder, monitor or alerts" >&2; exit 2 ;;
   esac
 }
 
@@ -167,6 +170,31 @@ fixed_address() {
   fi
   host=$(lightsail get-static-ip --static-ip-name "$name-ip" --query staticIp.ipAddress)
   wait_for_ssh
+}
+
+# The server's own addresses, as a list for a permission's condition. A key limited to
+# them opens nothing from anywhere else, in a copy of the disk for instance.
+addresses() {
+  from="\"$host/32\""
+  six=$(lightsail get-instance --instance-name "$name" --query 'instance.ipv6Addresses[0]')
+  case "$six" in None | "") ;; *) from="$from, \"$six/128\"" ;; esac
+}
+
+# Write the permission "the server's key may do ACTION on RESOURCE, from the server only".
+permission() {
+  cat >"$scratch/policy.json" <<POLICY
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "$1",
+      "Resource": "$2",
+      "Condition": {"IpAddress": {"aws:SourceIp": [$from]}}
+    }
+  ]
+}
+POLICY
 }
 
 allow_me() {
@@ -271,24 +299,8 @@ REMOTE
     scratch=$(mktemp -d)
     trap 'rm -rf "$scratch"' EXIT
     fixed_address
-    # The key works only from the server's own addresses, so a copy of it found anywhere
-    # else, in a snapshot of the disk for instance, opens nothing.
-    from="\"$host/32\""
-    six=$(lightsail get-instance --instance-name "$name" --query 'instance.ipv6Addresses[0]')
-    case "$six" in None | "") ;; *) from="$from, \"$six/128\"" ;; esac
-    cat >"$scratch/policy.json" <<POLICY
-{
-  "Version": "2012-10-17",
-  "Statement": [
-    {
-      "Effect": "Allow",
-      "Action": "secretsmanager:GetSecretValue",
-      "Resource": "$arn",
-      "Condition": {"IpAddress": {"aws:SourceIp": [$from]}}
-    }
-  ]
-}
-POLICY
+    addresses
+    permission secretsmanager:GetSecretValue "$arn"
     aws iam get-user --user-name "$who" >/dev/null 2>&1 ||
       aws iam create-user --user-name "$who" --tags Key=project,Value=drone-radar >/dev/null
     aws iam put-user-policy --user-name "$who" --policy-name read-faa-connection \
@@ -318,6 +330,42 @@ POLICY
     echo "aws.sh: this computer's file has" \
       "$(grep -c '^SCDS_' "$work/swim-trial/scds.env" 2>/dev/null || true) settings;" \
       "the two numbers should match"
+    ;;
+  alerts-to)
+    who=$name-server
+    aws iam get-user --user-name "$who" >/dev/null 2>&1 ||
+      { echo "aws.sh: the server has no key yet; run 'aws.sh server-key' first" >&2; exit 2; }
+    scratch=$(mktemp -d)
+    trap 'rm -rf "$scratch"' EXIT
+    # A topic is a mailing list of AWS's: the server posts an alert to it, and AWS emails
+    # everyone subscribed.
+    topic=$(aws sns create-topic --region "$region" --name "$name-alerts" \
+      --attributes DisplayName=drone-radar --tags Key=project,Value=drone-radar \
+      --query TopicArn --output text)
+    fixed_address
+    addresses
+    permission sns:Publish "$topic"
+    aws iam put-user-policy --user-name "$who" --policy-name send-alerts \
+      --policy-document "file://$scratch/policy.json"
+    remote <<REMOTE
+umask 077
+mkdir -p /etc/drone-radar
+printf 'ALERT_TOPIC=%s\n' '$topic' >/etc/drone-radar/alerts.conf
+systemctl --quiet enable alert-notify.service
+systemctl restart alert-notify.service
+REMOTE
+    if [ -z "${2:-}" ]; then
+      echo "aws.sh: the server now posts each alert to the topic $name-alerts, but nobody is"
+      echo "subscribed to it. To receive them: aws.sh alerts-to you@example.com"
+      exit 0
+    fi
+    aws sns subscribe --region "$region" --topic-arn "$topic" --protocol email \
+      --notification-endpoint "$2" >/dev/null
+    echo "aws.sh: AWS has emailed $2 a link. Open it and choose 'Confirm subscription':"
+    echo "nothing is delivered until you do. Then check it with: aws.sh alerts-test"
+    ;;
+  alerts-test)
+    remote sudo /usr/local/sbin/drone-radar-alert-test </dev/null
     ;;
   seed)
     if remote "sudo test -e $home/swim/tais/coverage.jsonl" </dev/null &&
@@ -356,7 +404,7 @@ POLICY
     ;;
   status)
     remote <<REMOTE
-echo "recorder: \$(systemctl is-active swim-record.service); monitor: \$(systemctl is-active radar-monitor.service)"
+echo "recorder: \$(systemctl is-active swim-record.service); monitor: \$(systemctl is-active radar-monitor.service); alerts by email: \$(systemctl is-active alert-notify.service)"
 uptime
 free -m | awk 'NR==2 {print "memory: " \$3 " MB used of " \$2} NR==3 {print "swap: " \$3 " MB used"}'
 df -h / | awk 'NR==2 {print "disk: " \$3 " used of " \$2}'
@@ -364,6 +412,9 @@ echo "--- recorder"
 tail -n 3 $home/swim/tais/record.log 2>/dev/null || echo "no recording yet"
 echo "--- monitor"
 journalctl -u radar-monitor.service -n 5 --no-pager -o cat
+echo "--- alerts by email"
+journalctl -u alert-notify.service -n 3 --no-pager -o cat
+echo "waiting to be sent: \$(ls /var/lib/private/drone-radar-notify/outbox 2>/dev/null | wc -l)"
 REMOTE
     ;;
   logs)
@@ -410,6 +461,12 @@ REMOTE
     done
     aws iam delete-user-policy --user-name "$name-server" --policy-name read-faa-connection \
       2>/dev/null || true
+    aws iam delete-user-policy --user-name "$name-server" --policy-name send-alerts \
+      2>/dev/null || true
+    for topic in $(aws sns list-topics --region "$region" --output text \
+      --query "Topics[?ends_with(TopicArn, ':$name-alerts')].TopicArn" 2>/dev/null); do
+      aws sns delete-topic --region "$region" --topic-arn "$topic"
+    done
     aws iam delete-user --user-name "$name-server" 2>/dev/null || true
     rm -f "$known"
     echo "aws.sh: deleted. The key $key is still on this computer; delete it if you like."
@@ -559,7 +616,7 @@ BOOT
     echo "delete it in the S3 console when you no longer want the data."
     ;;
   *)
-    sed -n '2,43p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

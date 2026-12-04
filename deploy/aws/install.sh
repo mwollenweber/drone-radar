@@ -97,7 +97,19 @@ fetch >/run/drone-radar/scds.env.new
 chown droneradar:droneradar /run/drone-radar/scds.env.new
 mv /run/drone-radar/scds.env.new /run/drone-radar/scds.env
 EOF
-chmod 700 /usr/local/sbin/drone-radar-install-key /usr/local/sbin/drone-radar-fetch-secret
+cat >/usr/local/sbin/drone-radar-alert-test <<'EOF'
+#!/bin/sh
+# Sends one test message through the same topic and key the alert service uses.
+set -eu
+cd /
+[ -f /etc/drone-radar/alerts.conf ] ||
+  { echo "no address has been set: run 'aws.sh alerts-to ADDRESS'" >&2; exit 1; }
+. /etc/drone-radar/alerts.conf
+export AWS_SHARED_CREDENTIALS_FILE=/etc/drone-radar/aws-credentials AWS_CONFIG_FILE=/dev/null
+exec /opt/drone-radar/venv/bin/python -I -m droneradar.notify --topic "$ALERT_TOPIC" --test
+EOF
+chmod 700 /usr/local/sbin/drone-radar-install-key /usr/local/sbin/drone-radar-fetch-secret \
+  /usr/local/sbin/drone-radar-alert-test
 
 cat >/etc/systemd/system/swim-record.service <<EOF
 [Unit]
@@ -147,6 +159,38 @@ RestartSec=120
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Alerts by email. A third service reads what the monitor prints from the journal and
+# passes each alert to an SNS topic, which emails it. It runs as a user of its own that
+# owns nothing; systemd hands it a copy of the key. It does nothing until
+# "aws.sh alerts-to" has named the topic.
+cat >/etc/systemd/system/alert-notify.service <<EOF
+[Unit]
+Description=drone-radar: sends each of the monitor's alerts by email
+Wants=network-online.target
+After=network-online.target radar-monitor.service
+ConditionPathExists=/etc/drone-radar/alerts.conf
+ConditionPathExists=/etc/drone-radar/aws-credentials
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=systemd-journal
+StateDirectory=drone-radar-notify
+WorkingDirectory=/
+LoadCredential=aws:/etc/drone-radar/aws-credentials
+EnvironmentFile=/etc/drone-radar/alerts.conf
+Environment=PYTHONUNBUFFERED=1 AWS_SHARED_CREDENTIALS_FILE=%d/aws AWS_CONFIG_FILE=/dev/null
+ExecStart=$venv/bin/python -I -m droneradar.notify --topic \${ALERT_TOPIC} --state /var/lib/drone-radar-notify
+Restart=always
+RestartSec=30
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
 
 [Install]
 WantedBy=multi-user.target

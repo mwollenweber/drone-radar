@@ -9,6 +9,7 @@ AWS, for the least money that works.
 | --- | --- |
 | FAA recorder (`swim-trial/`) | The always-on server |
 | Weather-radar monitor (`drone-radar monitor`) | The always-on server |
+| The monitor's alerts | Emailed as each is raised, through an AWS notification topic |
 | The FAA connection password | AWS Secrets Manager. Never on the server's disk |
 | Radar analysis: model, back-tests, replay, the report's tests | A large machine that exists only while a run lasts |
 | Derived analysis data (1.8 GB) | A private bucket |
@@ -27,6 +28,7 @@ Standing cost, every month:
 | --- | --- |
 | Server: Lightsail `small_3_0`, 2 GB memory, 60 GB disk, public address included | $12.00 |
 | The password in Secrets Manager | $0.40 |
+| Alert emails: the first 1,000 a month are free, then $2 for 100,000 | a few cents at most |
 | Daily copies of the server's disk, kept a week | under $1 |
 | Bucket holding 1.8 GB of derived data | about $0.05 |
 | The server's fixed address, analysis network and role | $0 |
@@ -44,7 +46,7 @@ A full rebuild of the model from every logged flight took about three hours
 on the laptop. Expect a few hours and **one to three dollars** on AWS. That
 is an estimate: no full rebuild has been timed there yet.
 
-The server's and the secret's prices are from AWS's own price lists. The
+The server's, the secret's and the email prices are from AWS's own price lists. The
 analysis machine's are from a price lookup the same day. The snapshot and
 bucket figures are small and from memory, not checked.
 
@@ -158,7 +160,33 @@ Starts both, and sets them to start again whenever the server restarts. The
 monitor needs about two hours of radar history before it can raise an alert,
 as it does on any fresh start.
 
-### 4. The analysis
+### 4. Alerts by email
+
+Without this the monitor's alerts stay in its log and `alerts.csv` on the
+server until someone looks.
+
+```bash
+deploy/aws/aws.sh alerts-to you@example.com
+```
+
+Makes a notification topic, subscribes the address, lets the server's key
+post to that one topic from the server's own addresses, and starts a third
+service that passes each alert on. AWS emails the address a link: open it
+and choose "Confirm subscription", because nothing is delivered until you
+do. Run it again with another address to add one.
+
+```bash
+deploy/aws/aws.sh alerts-test
+```
+
+Sends one test message from the server, by the same route an alert takes.
+
+Each email is the alert as the monitor prints it, with the local time and a
+map link added. The subject gives the local time and the radar, and says
+when the place is near a known NOPD launch site. An alert the monitor takes
+back because rain followed is sent too, marked "Withdrawn".
+
+### 5. The analysis
 
 ```bash
 deploy/aws/aws.sh analysis-setup
@@ -229,6 +257,8 @@ checkout's `results/`, review, commit.
 | `aws.sh push` then `aws.sh stop` and `start` | Puts new code into use |
 | `aws.sh secret` then `aws.sh stop recorder` and `start recorder` | Puts a changed password into use |
 | `aws.sh server-key` | Replaces the server's key; the old one stops working |
+| `aws.sh alerts-test` | Sends a test email from the server |
+| `aws.sh stop alerts` or `start alerts` | Stops or restarts the emails; the monitor carries on either way |
 | `aws.sh os-update` | Installs system updates and restarts the server |
 | `aws.sh destroy` | Deletes the server, everything on it, and its key and identity |
 
@@ -253,9 +283,16 @@ laptop as before.
   It is not retried, because a run of refused sign-ins could lock the
   account. A feed that does not answer, or a secret that cannot be read, is
   retried every minute.
-- **Alerts are not sent anywhere.** The monitor writes them to its log and to
-  `alerts.csv` on the server, as it does on the laptop. Getting them by
-  email or text is not built.
+- **Expect many alert emails.** The monitor raised 91 alerts in 36 hours on
+  3 and 4 December 2026, about 60 a day, most of them rated very low
+  confidence. Every one is sent; nothing filters or groups them. A mail rule
+  on the subject can.
+- **An alert that cannot be sent waits** on the server and is tried again
+  every 30 seconds, oldest first. `aws.sh status` shows how many are
+  waiting. The sender starts from the moment it is first switched on:
+  alerts raised before that are not sent.
+- **The emails come from AWS**, as "drone-radar", and carry the alert's
+  location in plain text.
 - **System updates are not automatic.** Run `aws.sh os-update` now and then.
 - A service that `aws.sh start` started comes back by itself when the server
   restarts. One that was stopped, or never started, stays stopped.
@@ -270,11 +307,12 @@ laptop as before.
 | `/var/lib/drone-radar/monitor` | The monitor's folder: `data/`, `results/` |
 | `/etc/drone-radar` | Root only: the key that reads the secret, and the secret's name |
 | `/run/drone-radar` | In memory, only while the recorder runs: the connection details |
+| `/var/lib/private/drone-radar-notify` | The alert sender's place in the monitor's log, and any alerts waiting to be sent |
 
 ## Removing everything
 
-`aws.sh destroy` deletes the server, its fixed address, and the identity and
-key that read the secret. `aws.sh analysis-teardown` removes the analysis
+`aws.sh destroy` deletes the server, its fixed address, the alert topic, and
+the identity and key that read the secret. `aws.sh analysis-teardown` removes the analysis
 network and role. Two things are kept until you delete them yourself: the
 bucket, and the secret in Secrets Manager, which goes on costing $0.40 a
 month.
