@@ -998,8 +998,10 @@ are taken away.
 ## Slow drones, surveillance sweeps and other radar sources
 
 Added 2026-12-03 local time. Runs (UTC): slow 2026-12-04T04:08:55Z, polar
-2026-12-04T04:27:47Z. Both use the 1,097 ft ceiling and the same flights,
-paths and control periods as the section above.
+2026-12-04T05:04:43Z (rerun after the review fixes; see
+[The point-target filter](#the-point-target-filter)). Both use the 1,097 ft
+ceiling and the same flights, paths and control periods as the section
+above.
 
 The section above left three things untried: drones that barely move along
 the beam, the half of KHDC's data the detector never read, and raw pulse
@@ -1018,7 +1020,7 @@ third, and surveys every other radar source that is free or cheap.
   flight path on 9.7% of airborne sweeps against 5.7% of control sweeps, and
   the rise is at the flight's own path, not at other paths at the same time.
   It is the first measure in this project to pass a control of that kind. It
-  is not established: the result is borderline (p 0.05), it was found by
+  is not established: the result is borderline (p 0.04), it was found by
   splitting a planned test after seeing it, and it is far too weak to detect
   a single flight. See [The point-target filter](#the-point-target-filter).
 - **The radars are sensitive enough. Their own software removes the drone.**
@@ -1126,16 +1128,24 @@ and to the time of day.
   flight that flew at least 2 km away, flight times unchanged, 30 times
   over. Anything that follows the time of day rises under every path. A
   drone is under one.
+- **Own minus other.** For each flight, its rise at its own path minus its
+  mean rise at the other paths, weighted as above and flipped by date. A
+  flight that no draw of other paths could measure is left out. (The first
+  run subtracted each draw's weighted count instead, so the draws' own sweep
+  numbers leaked in, and counted a flight no draw measured as zero; it gave
+  +1.8 points, p 0.052, for the point filter. The rerun with the corrected
+  statistic, and with echoes as faint as -10 dBZ counted as echo, changed
+  only this column.)
 
 | Count per sweep | Airborne / control | Weighted difference, own path (p) | Other paths, mean (range) | Own minus other (p) |
 |---|---|---|---|---|
-| Any echo | 84.3% / 85.1% | +0.0 (0.50) | -0.3 (-1.8 to +1.4) | +0.3 (0.41) |
-| Raised echo | 59.0% / 63.4% | -3.6 (0.98) | -0.4 (-2.1 to +1.9) | -3.1 (0.97) |
-| New echo | 33.2% / 31.4% | +0.2 (0.47) | +0.9 (-1.0 to +3.5) | -0.7 (0.65) |
-| Point filter fired | 46.8% / 43.5% | +2.3 (0.10) | +0.3 (-2.1 to +2.5) | +1.9 (0.13) |
-| A filter fired where it rarely does | 19.0% / 14.6% | +3.0 (0.024) | +1.8 (-0.6 to +4.4) | +1.0 (0.26) |
-| of which the point filter | 9.7% (213 of 2,198) / 5.7% (420 of 7,365) | +2.3 (0.017) | +0.4 (-1.1 to +2.0) | +1.8 (0.052) |
-| of which the ground-clutter filter | 12.0% / 10.2% | +1.7 (0.092) | +1.8 (+0.2 to +3.8) | -0.2 (0.58) |
+| Any echo | 84.3% / 85.1% | +0.0 (0.50) | -0.3 (-1.8 to +1.4) | +0.4 (0.36) |
+| Raised echo | 59.0% / 63.4% | -3.6 (0.98) | -0.4 (-2.1 to +1.9) | -3.0 (0.96) |
+| New echo | 33.2% / 31.4% | +0.2 (0.47) | +0.9 (-1.0 to +3.5) | -0.8 (0.67) |
+| Point filter fired | 46.8% / 43.5% | +2.3 (0.10) | +0.3 (-2.1 to +2.5) | +2.1 (0.11) |
+| A filter fired where it rarely does | 19.0% / 14.6% | +3.0 (0.024) | +1.8 (-0.6 to +4.4) | +1.3 (0.19) |
+| of which the point filter | 9.7% (213 of 2,198) / 5.7% (420 of 7,365) | +2.3 (0.017) | +0.4 (-1.1 to +2.0) | +2.0 (0.043) |
+| of which the ground-clutter filter | 12.0% / 10.2% | +1.7 (0.092) | +1.8 (+0.2 to +3.8) | +0.0 (0.50) |
 
 "Where it rarely does" means a gate in which no filter acted on at least
 three quarters of the past hour's sweeps.
@@ -1143,11 +1153,13 @@ three quarters of the past hour's sweeps.
 - **The ground-clutter filter's rise is a time-of-day effect.** It is as
   large under other flights' paths as under the flight's own.
 - **The point filter's rise is not.** No draw of other paths reaches the
-  own-path value (0 of 30), and flight by flight the own path is 1.8 points
-  above the other paths (p 0.052). It has the same sign in the training and held-out halves
+  own-path value (0 of 30), and flight by flight the own path is 2.0 points
+  above the other paths (p 0.043). In one-off splits made with the first
+  run's statistic, it had the same sign in the training and held-out halves
   (+2.9 and +1.5 points) and in the earlier and later halves of the dates
   (+3.4 and +0.5).
-- **It is larger where the beam is lower.** In a one-off split, gates whose
+- **It is larger where the beam is lower.** In a one-off split, also made
+  with the first run's statistic, gates whose
   beam bottom is at or below 400 ft gave +3.0 points (own minus other +3.0,
   p 0.066, 219 flights); gates between 400 and 1,097 ft gave +1.2 (own minus
   other +0.9, p 0.15, 505 flights). In the low gates nearly all of the rise
@@ -1165,7 +1177,10 @@ three quarters of the past hour's sweeps.
   p 0.06).
 - About 40 comparisons were run in this section. One at p 0.02 is expected
   by chance alone.
-- The own-minus-other test, the strictest, sits at p 0.052.
+- The own-minus-other test, the strictest, sits at p 0.043; with the first
+  run's statistic it sat at p 0.052. The statistic was corrected after a
+  code review, not chosen for its result, but the move across 0.05 should
+  not be read as a change in the evidence.
 - The effect is about two extra sweeps in a hundred. The point filter fires
   under a path on nearly half of all sweeps anyway, on birds, aircraft and
   towers. It cannot say that a given flight was seen.
@@ -1273,7 +1288,9 @@ A survey of everything that covers New Orleans and is free or cheap:
   flights.
 - The split by beam height, the training and held-out halves, the earlier
   and later halves, and the status-bit check were one-off scripts, not
-  pipeline steps. The split used 20 draws of other paths, not 30.
+  pipeline steps. The split used 20 draws of other paths, not 30, and the
+  first run's own-minus-other statistic; none was rerun after it was
+  corrected.
 - Whether New Orleans approach control is one of the facilities in the SWIM
   feed, which radar it uses, and whether its recordings hold returns with no
   transponder. Hardware prices and the licence needed to run a marine radar

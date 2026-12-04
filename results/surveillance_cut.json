@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-04T04:27:47Z",
+  "generated_utc": "2026-12-04T05:04:43Z",
   "max_altitude_ft": 1097.0,
   "features": [
     "z",
@@ -10,7 +10,8 @@
     "rho",
     "removed",
     "point",
-    "new_filter"
+    "new_filter",
+    "has_echo"
   ],
   "elsewhere_draws": 30,
   "radars": {
@@ -63,18 +64,18 @@
           "hits_during": 730,
           "rate_during": 0.3321201091901729,
           "sweeps_control": 7365,
-          "hits_control": 2314,
-          "rate_control": 0.3141887304820095,
-          "likelihood_ratio": 1.0570340337082536,
+          "hits_control": 2315,
+          "rate_control": 0.3143245078071962,
+          "likelihood_ratio": 1.056577735137317,
           "likelihood_ratio_ci95": [
-            0.9534295226405702,
-            1.162579603346246
+            0.9519870098921545,
+            1.1616236890562854
           ],
           "permutation": {
             "n_pairs": 576,
-            "mean_difference": -0.013091971217092558,
-            "p_greater": 0.80008,
-            "p_two_sided": 0.39986
+            "mean_difference": -0.013158744721366062,
+            "p_greater": 0.80128,
+            "p_two_sided": 0.39746
           }
         },
         "point": {
@@ -160,14 +161,14 @@
       },
       "mean": {
         "control": {
-          "echo_gates_per_sweep": 7.504834861233204,
-          "zdr_db": 1.8453177030170178,
-          "rho": 0.6694783276039139
+          "echo_gates_per_sweep": 7.505086022855708,
+          "zdr_db": 1.8452669293710156,
+          "rho": 0.6694893886842611
         },
         "during": {
-          "echo_gates_per_sweep": 6.927507047925896,
-          "zdr_db": 1.9906745974071276,
-          "rho": 0.697814270768233
+          "echo_gates_per_sweep": 6.929520741039066,
+          "zdr_db": 1.9900198331977217,
+          "rho": 0.6978211917808468
         }
       },
       "models": {
@@ -289,14 +290,15 @@
           "flights": 576,
           "own_points": 0.012499206418612262,
           "own_p_by_date": 0.4975,
-          "other_points_mean": -0.25656162052836906,
+          "other_points_mean": -0.2622692259847996,
           "other_points_range": [
             -1.8037692294145171,
             1.363248404000288
           ],
           "draws_reaching_own": 12,
-          "own_minus_other_points": 0.2894111514351841,
-          "own_minus_other_p_by_date": 0.40665
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": 0.43412958820205977,
+          "own_minus_other_p_by_date": 0.36295
         },
         "raised": {
           "flights": 576,
@@ -308,21 +310,23 @@
             1.9042942936571075
           ],
           "draws_reaching_own": 30,
-          "own_minus_other_points": -3.135532243399579,
-          "own_minus_other_p_by_date": 0.96855
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": -2.980889295446383,
+          "own_minus_other_p_by_date": 0.95995
         },
         "new": {
           "flights": 576,
-          "own_points": 0.19779542882180562,
-          "own_p_by_date": 0.4663,
-          "other_points_mean": 0.8784433815160662,
+          "own_points": 0.18519499715811533,
+          "own_p_by_date": 0.46865,
+          "other_points_mean": 0.8662978711022365,
           "other_points_range": [
             -1.0164634913412405,
-            3.533693063295684
+            3.509824491404337
           ],
           "draws_reaching_own": 20,
-          "own_minus_other_points": -0.7074975007613694,
-          "own_minus_other_p_by_date": 0.65245
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": -0.7842227330911158,
+          "own_minus_other_p_by_date": 0.6688
         },
         "point": {
           "flights": 576,
@@ -334,8 +338,9 @@
             2.450961618830694
           ],
           "draws_reaching_own": 1,
-          "own_minus_other_points": 1.9262556682840535,
-          "own_minus_other_p_by_date": 0.13265
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": 2.097600377097704,
+          "own_minus_other_p_by_date": 0.1084
         },
         "new_filter": {
           "flights": 576,
@@ -347,8 +352,9 @@
             4.382078940500398
           ],
           "draws_reaching_own": 4,
-          "own_minus_other_points": 1.0013537287723144,
-          "own_minus_other_p_by_date": 0.25905
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": 1.3155338282824705,
+          "own_minus_other_p_by_date": 0.19355
         },
         "new_point": {
           "flights": 576,
@@ -360,8 +366,9 @@
             2.0246106050674353
           ],
           "draws_reaching_own": 0,
-          "own_minus_other_points": 1.8471624700794773,
-          "own_minus_other_p_by_date": 0.05235
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": 1.9583141795123051,
+          "own_minus_other_p_by_date": 0.04305
         },
         "new_ground": {
           "flights": 576,
@@ -373,8 +380,9 @@
             3.760958656672124
           ],
           "draws_reaching_own": 13,
-          "own_minus_other_points": -0.22003676041484602,
-          "own_minus_other_p_by_date": 0.5763
+          "flights_measured_elsewhere": 576,
+          "own_minus_other_points": 0.008676754220483114,
+          "own_minus_other_p_by_date": 0.50235
         }
       }
     }

@@ -109,7 +109,8 @@ re-read the cached scans with that in mind:
 .venv/bin/drone-radar --data-dir data/full blades
 ```
 
-`unlogged` needs the model file and the replay's per-flight table. It counts
+`unlogged` needs the model file and the `model` step's per-flight table
+(`results/model_flights.csv`). It counts
 each alert once against the flights that could explain it, tests whether
 alerts follow logged flights more than chance, bounds how much unlogged
 objects could be hiding, and describes the alerts nothing explains. It writes
