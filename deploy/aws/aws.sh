@@ -421,7 +421,9 @@ echo "waiting to be sent: \$(ls /var/lib/private/drone-radar-notify/outbox 2>/de
 REMOTE
     ;;
   logs)
-    list=$(units "${2:-}")
+    [ -n "${2:-}" ] && [ "$2" != all ] ||
+      { echo "aws.sh: say which log: recorder, monitor or alerts" >&2; exit 2; }
+    list=$(units "$2")
     remote sudo journalctl -u "$list" -n "${3:-60}" --no-pager -o short-iso </dev/null
     ;;
   pull)
@@ -487,6 +489,7 @@ REMOTE
     aws s3 sync "$work/" "s3://$(output Bucket)/data/" --region "$aregion" --only-show-errors \
       --exclude ".DS_Store" --exclude "*/.DS_Store" \
       --exclude "radar/KHDC/*" --exclude "radar/TMSY/*" \
+      --exclude "*/radar/KHDC/*" --exclude "*/radar/TMSY/*" \
       --exclude "swim-trial/*" --exclude "aws/*" --exclude "monitor/*"
     echo "aws.sh: the derived data is in the bucket"
     ;;
@@ -506,7 +509,10 @@ REMOTE
     run=$(date -u +%Y%m%dT%H%M%SZ)
     there="s3://$bucket/runs/$run"
     scratch=$(mktemp -d)
-    trap 'rm -rf "$scratch"' EXIT
+    # Until a machine has started, a failure leaves nothing behind: no run in the bucket.
+    started=
+    trap 'rm -rf "$scratch"; [ -n "$started" ] ||
+      aws s3 rm "$there/" --recursive --region "$aregion" --only-show-errors || true' EXIT
     printf '%s\n' "$@" >"$scratch/commands.sh"
     pack >"$scratch/app.tgz"
     aws s3 cp "$scratch/commands.sh" "$there/commands.sh" --region "$aregion" --only-show-errors
@@ -535,34 +541,33 @@ BOOT
       "DeviceName=/dev/xvda,Ebs={VolumeSize=$disk,VolumeType=gp3,DeleteOnTermination=true}" \
       --tag-specifications "ResourceType=instance,Tags=[$tags,{Key=run,Value=$run}]" \
       --user-data "file://$scratch/boot.sh"
-    spot="MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}"
+    if [ "$market" = spot ]; then
+      set -- "$@" --instance-market-options \
+        "MarketType=spot,SpotOptions={SpotInstanceType=one-time,InstanceInterruptionBehavior=terminate}"
+    fi
     zones >"$scratch/zones"
     machine=
-    if [ "$market" = on-demand ]; then
-      kind=${kinds%% *}
-      read -r score subnet zone <"$scratch/zones"
-      machine=$(aws ec2 run-instances "$@" --subnet-id "$subnet" --instance-type "$kind")
-    else
-      while read -r score subnet zone <&3; do
-        for kind in $kinds; do
-          machine=$(aws ec2 run-instances "$@" --subnet-id "$subnet" --instance-type "$kind" \
-            --instance-market-options "$spot" 2>"$scratch/refused") && break 2
-          machine=
-          if ! grep -Eq "InsufficientInstanceCapacity|SpotMaxPriceTooLow|Unsupported" \
-            "$scratch/refused"; then
-            cat "$scratch/refused" >&2
-            exit 1
-          fi
-        done
-        echo "aws.sh: AWS has no spare machine in $zone right now"
-      done 3<"$scratch/zones"
-    fi
+    # Every zone, likeliest first, and every type in each, until AWS has one to give.
+    while read -r score subnet zone <&3; do
+      for kind in $kinds; do
+        machine=$(aws ec2 run-instances "$@" --subnet-id "$subnet" --instance-type "$kind" \
+          2>"$scratch/refused") && break 2
+        machine=
+        if ! grep -Eq "InsufficientInstanceCapacity|SpotMaxPriceTooLow|Unsupported" \
+          "$scratch/refused"; then
+          cat "$scratch/refused" >&2
+          exit 1
+        fi
+      done
+      echo "aws.sh: AWS has no $market machine in $zone right now"
+    done 3<"$scratch/zones"
     if [ -z "$machine" ]; then
-      aws s3 rm "$there/" --recursive --region "$aregion" --only-show-errors || true
-      echo "aws.sh: no spare machine of any type, so nothing was started. Try again later," \
-        "or pay the fixed price, about twice as much: aws.sh analyse --on-demand ..." >&2
+      echo "aws.sh: no $market machine of any type, so nothing was started. Try again later." >&2
+      [ "$market" = on-demand ] || echo "Or pay the fixed price, about twice as much:" \
+        "aws.sh analyse --on-demand ..." >&2
       exit 1
     fi
+    started=yes
     echo "aws.sh: run $run started on $machine ($kind in $zone, $market)."
     echo "It deletes itself when the commands end, and after $hours hours whatever happens."
     echo "Follow it with: aws.sh analysis-log $run"

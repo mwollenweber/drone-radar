@@ -58,11 +58,14 @@ class Outbox:
         """Start with nothing sent, and working."""
         self.sent = []
         self.failing = False
+        self.refuse = None
 
     def __call__(self, heading, message):
         """Record one message, or refuse it the way SNS does."""
         if self.failing:
             raise ClientError({"Error": {"Code": "AccessDenied", "Message": "no"}}, "Publish")
+        if self.refuse and self.refuse in message:
+            raise ClientError({"Error": {"Code": "InvalidParameter", "Message": "no"}}, "Publish")
         self.sent.append((heading, message))
 
 
@@ -78,9 +81,11 @@ class Journal:
         self.lines += entries(*texts, when=when, start=len(self.lines))
 
     def read(self, cursor):
-        """Return the lines after a cursor, or only the newest when there is none."""
+        """Return the lines after a cursor, only the newest when there is none, or all."""
         if cursor is None:
             return self.lines[-1:]
+        if cursor == notify.FROM_START:
+            return list(self.lines)
         index = [line.cursor for line in self.lines].index(cursor)
         return self.lines[index + 1 :]
 
@@ -205,9 +210,11 @@ def test_read_journal_resumes_after_a_cursor_or_reads_the_newest_line(monkeypatc
     monkeypatch.setattr(notify.subprocess, "run", run)
     assert not notify.read_journal(None)
     assert not notify.read_journal("s=abc", "other.service")
+    assert not notify.read_journal(notify.FROM_START)
     assert seen[0][-2:] == ["--lines", "1"]
     assert seen[1][-2:] == ["--after-cursor", "s=abc"]
     assert seen[1][2] == "other.service"
+    assert seen[2][-1] == "--quiet"
 
 
 def test_first_poll_starts_from_now_and_sends_nothing(tmp_path):
@@ -222,11 +229,14 @@ def test_first_poll_starts_from_now_and_sends_nothing(tmp_path):
     ]
 
 
-def test_first_poll_of_an_empty_journal_waits(tmp_path):
-    mail, box = sender(tmp_path, Journal())
+def test_first_poll_of_an_empty_journal_sends_the_monitors_first_alert(tmp_path):
+    journal = Journal()
+    mail, box = sender(tmp_path, journal)
     assert mail.poll() == 0
-    assert not mail.place.exists()
-    assert not box.sent
+    assert mail.place.read_text(encoding="utf-8") == notify.FROM_START
+    journal.add(alert_text(), LOG_LINE)
+    assert mail.poll() == 1
+    assert box.sent[0][1] == notify.body(alert_text())
 
 
 def test_poll_sends_each_alert_once(tmp_path):
@@ -260,6 +270,29 @@ def test_an_alert_that_cannot_be_sent_waits_and_goes_first(tmp_path, caplog):
         "Suspected drone flight 2",
         "Withdrawn",
     ]
+
+
+def test_an_alert_refused_for_what_it_says_is_set_aside(tmp_path, caplog):
+    journal = Journal(entries(LOG_LINE))
+    mail, box = sender(tmp_path, journal)
+    mail.poll()
+    box.refuse = "TMSY"
+    journal.add(alert_text(), withdrawal_text(), LOG_LINE)
+    with caplog.at_level("ERROR"):
+        assert mail.poll() == 1
+    assert "refused for what it says" in caplog.text
+    assert [heading.split(":")[0] for heading, _ in box.sent] == ["Withdrawn"]
+    assert not list(mail.outbox.glob("*.txt"))
+    assert [path.read_text(encoding="utf-8") for path in mail.failed.iterdir()] == [alert_text()]
+
+
+def test_only_a_refusal_of_the_alerts_text_sets_it_aside():
+    refused = ClientError({"Error": {"Code": "InvalidParameter"}}, "Publish")
+    no_key = ClientError({"Error": {"Code": "InvalidClientTokenId"}}, "Publish")
+    assert notify.refused_for_its_text(refused)
+    assert notify.refused_for_its_text(notify.ParamValidationError(report="bad"))
+    assert not notify.refused_for_its_text(no_key)
+    assert not notify.refused_for_its_text(OSError("down"))
 
 
 def test_a_restart_carries_on_from_the_saved_place(tmp_path):

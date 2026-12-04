@@ -22,8 +22,13 @@ Three things keep an alert from being lost or sent twice:
 - An alert block at the very end of the journal is left for the next poll
   unless it is a few seconds old, in case the rest of it has not arrived.
 
+An alert SNS refuses for what it says, rather than for a fault that would refuse
+any alert, is moved to a ``failed`` folder beside the outbox and logged, so that
+it does not hold up the alerts behind it.
+
 The first time it runs it starts from the present: alerts already in the
-journal are not sent.
+journal are not sent. If the monitor has written nothing yet, it starts from the
+journal's beginning instead, so the monitor's first alert is sent.
 
 Run it as ``python -m droneradar.notify --topic ARN --state DIR``. With
 ``--test`` it sends one test message and stops. With ``--dry-run`` it needs no
@@ -47,7 +52,7 @@ from pathlib import Path
 from typing import Any
 
 import boto3
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, ParamValidationError
 
 from droneradar.timeutil import LOCAL_TZ
 
@@ -73,6 +78,12 @@ _FIELD = re.compile(r"^[A-Z][A-Za-z ]{1,12}:\s+\S")
 _RADAR = re.compile(r"^Radar:\s+(?P<site>[A-Z0-9]{4})\b", re.MULTILINE)
 _LOCATION = re.compile(r"^Location:\s+(?P<lat>-?\d+\.\d+), (?P<lon>-?\d+\.\d+)", re.MULTILINE)
 _NEAR_SITE = "NEAR a known NOPD launch site"
+# SNS's answers to a message it will never accept, whatever else is right. Other refusals,
+# such as a bad key or a missing topic, refuse every alert alike, so alerts wait for a fix.
+_REFUSED_FOR_ITS_TEXT = frozenset({"InvalidParameter", "InvalidParameterValue"})
+# The saved place that means "from the journal's beginning": the monitor had written
+# nothing when this program first looked.
+FROM_START = ""
 
 Publish = Callable[[str, str], None]
 Read = Callable[[str | None], "list[Entry]"]
@@ -140,6 +151,7 @@ def read_journal(cursor: str | None, unit: str = MONITOR_UNIT) -> list[Entry]:
     Args:
         cursor: Where to resume, from :attr:`Entry.cursor`. ``None`` reads just the
             newest line, which is how a first run finds the present.
+            :data:`FROM_START` reads every line.
         unit: The systemd unit whose output is read.
 
     Returns:
@@ -150,7 +162,10 @@ def read_journal(cursor: str | None, unit: str = MONITOR_UNIT) -> list[Entry]:
             the saved place is no longer in the journal.
     """
     command = ["journalctl", "--unit", unit, "--output", "json", "--no-pager", "--quiet"]
-    command += ["--after-cursor", cursor] if cursor else ["--lines", "1"]
+    if cursor:
+        command += ["--after-cursor", cursor]
+    elif cursor is None:
+        command += ["--lines", "1"]
     done = subprocess.run(command, capture_output=True, text=True, check=True, timeout=120)
     return parse_journal(done.stdout)
 
@@ -294,6 +309,11 @@ class Sender:
         return self.state / "outbox"
 
     @property
+    def failed(self) -> Path:
+        """Folder holding the alerts the publisher refused for what they say."""
+        return self.state / "failed"
+
+    @property
     def place(self) -> Path:
         """File holding the journal cursor reached so far."""
         return self.state / "cursor"
@@ -306,12 +326,17 @@ class Sender:
         """
         self.outbox.mkdir(parents=True, exist_ok=True)
         cursor = self.place.read_text(encoding="utf-8").strip() if self.place.exists() else None
-        entries = self.read(cursor or None)
-        if not cursor:
-            # A first run. Start from the present rather than send the journal's history.
+        entries = self.read(cursor)
+        if cursor is None:
+            # A first run. Start from the present rather than send the journal's history;
+            # with no history yet, from the beginning, so the first alert is not taken
+            # for the present and skipped.
             if entries:
                 write_whole(self.place, entries[-1].cursor)
                 log.info("Starting from now; alerts already in the journal are not sent")
+            else:
+                write_whole(self.place, FROM_START)
+                log.info("The monitor has written nothing yet; starting from its first line")
             return 0
         alerts, dealt_with = collect(entries, self.now())
         for alert in alerts:
@@ -334,19 +359,50 @@ class Sender:
             text = path.read_text(encoding="utf-8")
             try:
                 self.publish(subject(text), body(text))
-            except (BotoCoreError, ClientError, OSError) as exc:
-                waiting = len(list(self.outbox.glob("*.txt")))
-                log.warning(
-                    "Could not send an alert (%s: %s); %d waiting, will try again",
-                    type(exc).__name__,
-                    exc,
-                    waiting,
-                )
+            except (ParamValidationError, ClientError) as exc:
+                if refused_for_its_text(exc):
+                    self.failed.mkdir(parents=True, exist_ok=True)
+                    path.replace(self.failed / path.name)
+                    log.error(
+                        "An alert was refused for what it says (%s); moved to %s",
+                        exc,
+                        self.failed / path.name,
+                    )
+                    continue
+                self._wait(exc)
+                break
+            except (BotoCoreError, OSError) as exc:
+                self._wait(exc)
                 break
             path.unlink()
             count += 1
         self.sent += count
         return count
+
+    def _wait(self, exc: Exception) -> None:
+        """Log that the outbox waits for the next poll."""
+        log.warning(
+            "Could not send an alert (%s: %s); %d waiting, will try again",
+            type(exc).__name__,
+            exc,
+            len(list(self.outbox.glob("*.txt"))),
+        )
+
+
+def refused_for_its_text(exc: Exception) -> bool:
+    """Say whether the publisher refused an alert for what it says.
+
+    Args:
+        exc: What the publisher raised.
+
+    Returns:
+        True when sending the same alert again can never work, though another could.
+    """
+    if isinstance(exc, ParamValidationError):
+        return True
+    return isinstance(exc, ClientError) and (
+        exc.response.get("Error", {}).get("Code") in _REFUSED_FOR_ITS_TEXT
+    )
 
 
 def sns_publisher(topic: str) -> Publish:
