@@ -6,6 +6,8 @@
 import json
 import logging
 import math
+import subprocess
+import urllib.error
 
 import pytest
 
@@ -134,6 +136,22 @@ def test_match_counts_records_at_the_path_while_airborne_against_the_control_hou
     assert result["rate_per_minute_control"] == pytest.approx(1 / 107.0, abs=1e-4)
     assert result["flights_with_more_during"] == 1
     assert result["flights_with_fewer_during"] == 0
+
+
+def test_pooled_figures_count_what_two_overlapping_flights_share_once():
+    first = flight(120, 130, name="first")
+    second = flight(125, 135, name="second")
+    rows = [row((121 + 2 * index) * MINUTE) for index in range(7)]  # 121 to 133 minutes
+    covered = [(START, START + 400 * MINUTE)]
+    result = swim.match(rows, [first, second], [], covered)
+    assert [item["records_during"] for item in result["flights"]] == [5, 5]
+    assert result["pooled"]["records_during"] == 7
+    assert result["pooled"]["minutes_during"] == 15.0
+
+
+def test_minutes_counts_overlapping_spans_once():
+    assert swim._minutes([(0.0, 120.0), (60.0, 180.0), (300.0, 360.0)]) == 4.0  # pylint: disable=protected-access
+    assert swim._minutes([]) == 0.0  # pylint: disable=protected-access
 
 
 def test_match_uses_the_radius_from_the_settings():
@@ -332,6 +350,36 @@ def test_match_command_says_when_no_flight_of_the_period_is_posted_yet(tmp_path,
     arguments = swim.build_parser().parse_args(["--out", str(out), "match"])
     assert swim.run_match(arguments, _layer()) == 0
     assert "run this again when they are" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "error",
+    [urllib.error.URLError("no route to host"), swim.LayerError("flight layer error: busy")],
+)
+def test_main_reports_a_flight_layer_that_fails_without_a_traceback(
+    tmp_path, monkeypatch, capsys, error
+):
+    out = _recording(tmp_path)
+
+    def urlopen(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(swim.urllib.request, "urlopen", urlopen)
+    assert swim.main(["--out", str(out), "match"]) == 2
+    assert str(error) in capsys.readouterr().err
+
+
+def test_main_reports_openssl_failing_without_a_traceback(tmp_path, monkeypatch, capsys):
+    bundle = tmp_path / "bundle.pem"
+    bundle.write_text("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n")
+
+    def broken(_pem):
+        raise subprocess.CalledProcessError(1, ["openssl"])
+
+    monkeypatch.setattr(tais, "subject_hash", broken)
+    arguments = ["--trust", str(tmp_path / "trust"), "trust", "--bundle", str(bundle)]
+    assert swim.main(arguments) == 2
+    assert "openssl" in capsys.readouterr().err
 
 
 def test_match_command_stops_when_nothing_is_recorded(tmp_path, capsys):

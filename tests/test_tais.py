@@ -217,6 +217,16 @@ def test_sink_keeps_the_rows_of_a_restart_after_a_run_that_was_killed(tmp_path):
     assert any(not row["coop"] for row in rows)
 
 
+def test_sink_only_counts_what_arrives_after_it_is_closed(tmp_path):
+    sink = tais.Sink(tmp_path)
+    sink.close()
+    sink.handle(RECEIVED, message(), "")
+    assert not list(tmp_path.glob("tais-*.jsonl.gz"))
+    counts = sink.status()["counts"]
+    assert counts["after_close"] == 1
+    assert "messages" not in counts
+
+
 def test_coverage_counts_the_facility_even_when_it_is_not_among_the_busiest(tmp_path):
     sink = tais.Sink(tmp_path)
     for number in range(70):

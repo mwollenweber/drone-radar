@@ -59,9 +59,13 @@ def build(out: Path) -> tuple[str, float]:
         messages a second the writer handled.
 
     Raises:
-        RuntimeError: If the latest flight on the layer has no path.
+        RuntimeError: If the layer has no finished flight, or the latest one
+            has no path.
     """
-    flight = swim.fetch_index()[-1]
+    index = swim.fetch_index()
+    if not index:
+        raise RuntimeError("the flight layer has no finished flight to build around")
+    flight = index[-1]
     takeoff, landing = flight["takeoff"] / 1000.0, flight["landing"] / 1000.0
     path = [point for part in swim.fetch_paths(flight["ObjectId"]) for point in part]
     if not path:

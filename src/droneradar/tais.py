@@ -240,7 +240,7 @@ def in_box(lat: float, lon: float, box: tuple[float, float, float, float]) -> bo
 # --- writing ---------------------------------------------------------------------
 
 
-class Sink:
+class Sink:  # pylint: disable=too-many-instance-attributes
     """Filter the messages and write the kept records to hourly files.
 
     A record is kept if it comes from the chosen facility and lies in the
@@ -280,6 +280,7 @@ class Sink:
         self._marker = facility.encode()
         self._samples: Counter[str] = Counter()
         self._file: IO[str] | None = None
+        self._closed = False
         self._hour = ""
         # A later run never appends to this run's files: a run that was killed leaves its
         # last file cut short, and a gzip stream that resumes after a cut cannot be read.
@@ -297,6 +298,11 @@ class Sink:
             topic: Topic the message was published to, if known.
         """
         with self._lock:
+            if self._closed:
+                # The recorder gave up waiting for the backlog; a file opened now would never
+                # be closed, so the message is counted and not written.
+                self.counts["after_close"] += 1
+                return
             self.counts["messages"] += 1
             self.counts["bytes"] += len(payload)
             kind = root_name(payload)
@@ -413,8 +419,9 @@ class Sink:
             handle.write(json.dumps(beat) + "\n")
 
     def close(self) -> None:
-        """Close the open hourly file."""
+        """Close the open hourly file; messages handled after this are only counted."""
         with self._lock:
+            self._closed = True
             if self._file is not None:
                 self._file.close()
                 self._file = None
@@ -701,6 +708,25 @@ def _connect_patiently(
                 raise ConnectionError("stopped before a connection was made") from exc
 
 
+def _shut_down(
+    closers: tuple[Callable[[], Any], ...],
+    worker: threading.Thread,
+    inbox: queue.Queue[tuple[float, bytes, str]],
+    sink: Sink,
+) -> None:
+    """Close the connection, give the writer 30 seconds to finish, and close the sink."""
+    for close in closers:
+        try:
+            close()
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            log.warning("while disconnecting: %s", exc)
+    worker.join(timeout=30)
+    if worker.is_alive():
+        log.warning("gave up on %d messages still waiting to be written", inbox.qsize())
+    sink.close()
+    sink.write_status()
+
+
 def record(arguments: argparse.Namespace) -> int:
     """Record the facility's records over the city until stopped.
 
@@ -763,14 +789,7 @@ def record(arguments: argparse.Namespace) -> int:
                 break
     finally:
         stop.set()
-        for close in (receiver.terminate, service.disconnect):
-            try:
-                close()
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.warning("while disconnecting: %s", exc)
-        worker.join(timeout=30)
-        sink.close()
-        sink.write_status()
+        _shut_down((receiver.terminate, service.disconnect), worker, inbox, sink)
     code = 1 if failed.is_set() else code
     print(f"swim: wrote {arguments.out}")
     return code
