@@ -3,6 +3,7 @@
 # Test names state what is checked, so per-test docstrings are omitted (ruff D103 too).
 # pylint: disable=missing-function-docstring
 
+import json
 from datetime import date
 
 import numpy as np
@@ -461,3 +462,24 @@ def test_placebo_test_moves_alerts_by_local_days_across_a_clock_change(monkeypat
     result = unlogged.placebo_test(_alerts([(earlier, LAT, LON)]), data)
     assert result["moved_alerts_while_a_flight_was_up"] == 1
     assert result["moved_of_those_at_its_path"] == 1
+
+
+def test_json_safe_turns_infinity_and_nan_into_null():
+    found = unlogged.json_safe(
+        {"ratio": float("inf"), "auc": [np.float64("nan"), 0.5], "n": 3, "pair": (1.0, -np.inf)}
+    )
+    assert found == {"ratio": None, "auc": [None, 0.5], "n": 3, "pair": [1.0, None]}
+
+
+def test_load_sensitivity_skips_a_file_older_than_the_model(tmp_path):
+    assert not unlogged.load_sensitivity(tmp_path, "2026-12-03T17:57:59Z")
+    record = {"generated_utc": "2026-12-03T18:04:03Z", "radars": {"KHDC": {"-10": {}}}}
+    (tmp_path / unlogged.SENSITIVITY_FILE).write_text(json.dumps(record), encoding="utf-8")
+    assert unlogged.load_sensitivity(tmp_path, "2026-12-03T17:57:59Z") == record["radars"]
+    assert unlogged.load_sensitivity(tmp_path, "2026-12-04T00:00:00Z") == {}
+
+
+def test_run_asks_for_the_model_step_when_the_per_flight_table_is_missing(tmp_path):
+    (tmp_path / unlogged.MODEL_FILE).write_text("{}", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="model_flights.csv not found"):
+        unlogged.run(tmp_path, tmp_path)

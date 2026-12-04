@@ -40,6 +40,7 @@ import pandas as pd
 from droneradar import config, geometry
 from droneradar.detect import neighbour_count
 from droneradar.grids import (
+    SectorCache,
     SweepHistory,
     build_sector,
     flight_gates,
@@ -312,16 +313,47 @@ def collect(site_id: str, data_dir: Path, data: Dataset) -> tuple[pd.DataFrame, 
         :data:`FEATURES` as the columns. The strict rule needs a velocity, so
         ``strict_hit`` is always False.
     """
+    return collect_many(site_id, data_dir, data, [data.paths])[0]
+
+
+def collect_many(
+    site_id: str,
+    data_dir: Path,
+    data: Dataset,
+    path_sets: list[dict[str, tuple[np.ndarray, np.ndarray]]],
+) -> list[tuple[pd.DataFrame, np.ndarray]]:
+    """Do :func:`collect` for several sets of flight paths in one pass over the sweeps.
+
+    Reading and featurising the sweeps is the costly part, and it does not
+    depend on the paths, so each sweep is read once and measured under every
+    set.
+
+    Args:
+        site_id: Radar identifier.
+        data_dir: Cache directory; sweeps are read from ``polar/SITE/``.
+        data: Flights and exclusions; its own paths are not used.
+        path_sets: Flight id mapped to path, one mapping per result.
+
+    Returns:
+        One :func:`collect` result per set of paths, in order.
+    """
     volumes = [
         path.name.removesuffix(".npz") for path in (data_dir / CACHE / site_id).glob("*.npz")
     ]
     sweeps = iter_sweeps(
         data_dir / CACHE, site_id, volumes, data.wet_starts, (load_polar, PolarStream())
     )
-    table = BagTable(len(FEATURES))
-    for flight, period, mask, (grid, features, usable, _) in flight_gates(site_id, data, sweeps):
-        table.add(flight, period, grid.time, features[mask & usable], False)
-    return table.result()
+    cache = SectorCache(config.RADARS[site_id], data.boundary, data.sites)
+    each = [replace(data, paths=paths) for paths in path_sets]
+    masks: list[dict[tuple[str, float], np.ndarray]] = [{} for _ in path_sets]
+    tables = [BagTable(len(FEATURES)) for _ in path_sets]
+    for item in sweeps:
+        for which, table in enumerate(tables):
+            for flight, period, mask, (grid, features, usable, _) in flight_gates(
+                site_id, each[which], [item], cache, masks[which]
+            ):
+                table.add(flight, period, grid.time, features[mask & usable], False)
+    return [table.result() for table in tables]
 
 
 def measure(rows: np.ndarray) -> dict[str, Any]:
@@ -450,18 +482,21 @@ def swapped_paths(data: Dataset, seed: int) -> dict[str, tuple[np.ndarray, np.nd
     return out
 
 
-def _elsewhere_draw(job: tuple[str, str, int, float]) -> dict[str, pd.DataFrame]:
-    """Measure one draw of swapped paths: :func:`flight_excess` for every flag.
+def _elsewhere_draws(job: tuple[str, str, tuple[int, ...], float]) -> list[dict[str, pd.DataFrame]]:
+    """Measure several draws of swapped paths: :func:`flight_excess` for every flag.
 
     Runs in a worker process, which starts with the default settings, so the
-    job carries the altitude ceiling in force in the parent.
+    job carries the altitude ceiling in force in the parent. The draws share
+    one pass over the sweeps (:func:`collect_many`).
     """
-    site_id, data_dir, seed, ceiling = job
+    site_id, data_dir, seeds, ceiling = job
     config.MAX_ALTITUDE_MSL_M = ceiling
     data, _ = dataset_with_scans(Path(data_dir))
-    data = replace(data, paths=swapped_paths(data, seed))
-    table = flag_table(*collect(site_id, Path(data_dir), data))
-    return {flag: flight_excess(table, flag) for flag in FLAGS}
+    found = collect_many(
+        site_id, Path(data_dir), data, [swapped_paths(data, seed) for seed in seeds]
+    )
+    tables = [flag_table(*result) for result in found]
+    return [{flag: flight_excess(table, flag) for flag in FLAGS} for table in tables]
 
 
 def own_minus_other(own: pd.DataFrame, draws: list[pd.DataFrame]) -> tuple[pd.Series, pd.Series]:
@@ -509,12 +544,15 @@ def elsewhere(site_id: str, data_dir: Path, table: pd.DataFrame, dates: pd.Serie
         and own path minus the mean of the draws (:func:`own_minus_other`)
         with its by-date p-value and the number of flights it covers.
     """
+    workers = max(min(8, os.cpu_count() or 1, config.ELSEWHERE_DRAWS), 1)
+    seeds = np.array_split(np.arange(1, config.ELSEWHERE_DRAWS + 1), workers)
     jobs = [
-        (site_id, str(data_dir), seed, config.MAX_ALTITUDE_MSL_M)
-        for seed in range(1, config.ELSEWHERE_DRAWS + 1)
+        (site_id, str(data_dir), tuple(int(seed) for seed in part), config.MAX_ALTITUDE_MSL_M)
+        for part in seeds
+        if part.size
     ]
-    with ProcessPoolExecutor(max_workers=min(8, os.cpu_count() or 1)) as pool:
-        draws = list(pool.map(_elsewhere_draw, jobs))
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        draws = [draw for batch in pool.map(_elsewhere_draws, jobs) for draw in batch]
     out = {}
     for flag in FLAGS:
         own = flight_excess(table, flag)

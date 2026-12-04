@@ -732,7 +732,11 @@ def path_mask(sector: Sector, site: config.RadarSite, tilt: float, path: tuple) 
 
 
 def flight_gates(
-    site_id: str, data: Any, sweeps: Iterable[tuple[Any, ...]]
+    site_id: str,
+    data: Any,
+    sweeps: Iterable[tuple[Any, ...]],
+    cache: SectorCache | None = None,
+    masks: dict[tuple[str, float], np.ndarray] | None = None,
 ) -> Iterator[tuple[Any, str, np.ndarray, tuple[Any, ...]]]:
     """Pair each sweep with every flight it can be compared against.
 
@@ -741,6 +745,10 @@ def flight_gates(
         data: Flights, paths and exclusions (:class:`droneradar.model.Dataset`).
         sweeps: Tuples that start with a sweep (anything with ``time``,
             ``tilt`` and ``refl``), in time order.
+        cache: Sector grids to reuse; built from ``data`` if omitted.
+        masks: Path masks already rasterised for ``data``'s paths, keyed by
+            flight and tilt, so a caller feeding sweeps a few at a time keeps
+            them; filled in as new ones are made.
 
     Yields:
         The flight, its period at the sweep's time (``"during"`` or
@@ -748,8 +756,8 @@ def flight_gates(
         envelope, and the sweep's tuple; for every flight with such a gate.
     """
     site = config.RADARS[site_id]
-    cache = SectorCache(site, data.boundary, data.sites)
-    masks: dict[tuple[str, float], np.ndarray] = {}
+    cache = cache or SectorCache(site, data.boundary, data.sites)
+    masks = {} if masks is None else masks
     takeoff = data.flights["takeoff"].to_numpy()
     landing = data.flights["landing"].to_numpy()
     margin = config.CONTROL_MINUTES * 60.0

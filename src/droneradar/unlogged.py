@@ -54,6 +54,58 @@ LOGGED_NO_PATH = "logged flight, no path"
 UNATTRIBUTED = "no logged flight"
 
 
+def json_safe(value: Any) -> Any:
+    """Replace infinite and NaN numbers with None, so the output is strict JSON.
+
+    ``json.dumps`` writes them as ``Infinity`` and ``NaN``, which most JSON
+    readers refuse.
+
+    Args:
+        value: Nested dicts, lists and tuples of plain values.
+
+    Returns:
+        The same structure with every non-finite float as None.
+    """
+    if isinstance(value, dict):
+        return {key: json_safe(item) for key, item in value.items()}
+    if isinstance(value, list | tuple):
+        return [json_safe(item) for item in value]
+    if isinstance(value, float | np.floating):
+        return float(value) if np.isfinite(value) else None
+    return value
+
+
+def load_sensitivity(results_dir: Path, model_generated: str | None) -> dict[str, Any]:
+    """Read the ``sensitivity`` step's output if it is at least as new as the model file.
+
+    The share ceilings are worked out from it, so a file left from an earlier
+    model (another ceiling, other flights) would set them from the wrong run.
+
+    Args:
+        results_dir: Directory that may hold the sensitivity file.
+        model_generated: The model file's ``generated_utc``.
+
+    Returns:
+        Its ``radars`` entry; empty if the file is missing, has no time, or is
+        older than the model file.
+    """
+    path = results_dir / SENSITIVITY_FILE
+    if not path.exists():
+        return {}
+    found = json.loads(path.read_text(encoding="utf-8"))
+    made = found.get("generated_utc")
+    if model_generated and (not made or made < model_generated):
+        log.warning(
+            "%s (%s) is older than the model file (%s); share ceilings left out. "
+            "Run `drone-radar sensitivity` again.",
+            path,
+            made,
+            model_generated,
+        )
+        return {}
+    return found.get("radars", {})
+
+
 # --- Bounds that follow from unlabelled data ------------------------------------
 def binomial_interval(hits: int, total: int, level: float = 0.95) -> list[float]:
     """Exact (Clopper-Pearson) interval for a proportion.
@@ -174,7 +226,8 @@ def ratio_given_share(rate_during: float, rate_control: float, share: float) -> 
 
     Returns:
         The ratio; infinite when the share alone would account for every
-        control detection, NaN for a share of 1.
+        control detection, NaN for a share of 1. Both are written to
+        ``unlogged.json`` as null.
     """
     if share >= 1.0:
         return float("nan")
@@ -617,7 +670,11 @@ def radar_record(watched: Watch, mine: pd.DataFrame, data: Dataset) -> dict[str,
 
 
 def replay_radars(
-    data_dir: Path, results_dir: Path, data: Dataset, calibration: dict[str, Any]
+    data_dir: Path,
+    results_dir: Path,
+    data: Dataset,
+    calibration: dict[str, Any],
+    model_generated: str | None = None,
 ) -> tuple[dict[str, Watch], pd.DataFrame, dict[str, Any], set[str]]:
     """Replay every radar that has a model and cached scans.
 
@@ -627,6 +684,8 @@ def replay_radars(
             step has run, its output.
         data: Flights, paths and exclusions; the wet times are set here.
         calibration: The model file's entry for each radar.
+        model_generated: When the model file was written; a sensitivity file
+            older than this is not used (:func:`load_sensitivity`).
 
     Returns:
         Each radar's replay, every alert as one table, each radar's path-level
@@ -635,12 +694,7 @@ def replay_radars(
     scan_dir = data_dir / "scan"
     cached = cached_scans(scan_dir)
     data.wet_starts = wet_times(cached)
-    sensitivity_path = results_dir / SENSITIVITY_FILE
-    sensitivity = (
-        json.loads(sensitivity_path.read_text(encoding="utf-8")).get("radars", {})
-        if sensitivity_path.exists()
-        else {}
-    )
+    sensitivity = load_sensitivity(results_dir, model_generated)
     per_flight = pd.read_csv(results_dir / FLIGHTS_FILE, dtype={"flight_id": str})
     watches: dict[str, Watch] = {}
     bounds: dict[str, Any] = {}
@@ -674,16 +728,17 @@ def run(data_dir: Path, results_dir: Path) -> None:
             ``unlogged.json`` and ``unlogged_alerts.csv``.
 
     Raises:
-        RuntimeError: If there is no model file, or no cached scan for any
-            radar it has a model for.
+        RuntimeError: If there is no model file or per-flight table, or no
+            cached scan for any radar it has a model for.
     """
+    for needed in (MODEL_FILE, FLIGHTS_FILE):
+        if not (results_dir / needed).exists():
+            raise RuntimeError(f"{results_dir / needed} not found; run `drone-radar model` first")
     model_path = results_dir / MODEL_FILE
-    if not model_path.exists():
-        raise RuntimeError(f"{model_path} not found; run `drone-radar model` first")
     model_file = json.loads(model_path.read_text(encoding="utf-8"))
     data, _ = load_dataset(data_dir)
     watches, raised, bounds, held_out_ids = replay_radars(
-        data_dir, results_dir, data, model_file["radars"]
+        data_dir, results_dir, data, model_file["radars"], model_file.get("generated_utc")
     )
     pathless = flights_without_path(data, load_frame(data_dir / "flights" / "socrata.csv"))
     alerts = label_alerts(raised, data, pathless)
@@ -740,7 +795,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
     }
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / UNLOGGED_FILE).write_text(
-        json.dumps(output, indent=2, default=str), encoding="utf-8"
+        json.dumps(json_safe(output), indent=2, default=str, allow_nan=False), encoding="utf-8"
     )
     alerts.drop(columns=["time"]).to_csv(results_dir / ALERTS_FILE, index=False)
     found = output["association"]["all_flights"]

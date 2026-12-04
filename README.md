@@ -114,7 +114,10 @@ re-read the cached scans with that in mind:
 each alert once against the flights that could explain it, tests whether
 alerts follow logged flights more than chance, bounds how much unlogged
 objects could be hiding, and describes the alerts nothing explains. It writes
-`results/unlogged.json` and `results/unlogged_alerts.csv`. `blades` asks
+`results/unlogged.json` and `results/unlogged_alerts.csv`. The bound on hidden
+objects uses `results/model_sensitivity.json` only if the `sensitivity` step ran
+after the `model` step; otherwise it is left out with a warning. Values that are
+infinite or undefined are written as `null`. `blades` asks
 whether echoes under a flight path are spectrally wider while the flight is
 airborne, the one trace rotor blades could leave in this data, and writes
 `results/blade_signature.json`.

@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from droneradar import config, model, polar
+from droneradar import config, grids, model, polar
 
 SHAPE = (2, 3)
 
@@ -257,12 +257,15 @@ def test_elsewhere_sets_the_own_path_against_the_swapped_draws(monkeypatch):
     flights = [f"f{n}" for n in range(30)]
     quiet = pd.DataFrame({"weight": 2.0, "excess": 0.0}, index=flights)
 
-    def draw(job):
+    seen = []
+
+    def draws(job):
         assert job[0] == "KHDC" and job[3] == config.MAX_ALTITUDE_MSL_M
-        return {flag: quiet for flag in polar.FLAGS}
+        seen.extend(job[2])
+        return [{flag: quiet for flag in polar.FLAGS} for _ in job[2]]
 
     monkeypatch.setattr(polar, "ProcessPoolExecutor", Pool)
-    monkeypatch.setattr(polar, "_elsewhere_draw", draw)
+    monkeypatch.setattr(polar, "_elsewhere_draws", draws)
     monkeypatch.setattr(config, "ELSEWHERE_DRAWS", 4)
     table = pd.DataFrame(
         [
@@ -284,6 +287,7 @@ def test_elsewhere_sets_the_own_path_against_the_swapped_draws(monkeypatch):
     assert found["new_point"]["own_minus_other_p_by_date"] < 0.001
     assert found["echo"]["own_points"] == 0.0
     assert found["echo"]["draws_reaching_own"] == 4
+    assert sorted(seen) == [1, 2, 3, 4]
 
 
 def test_run_writes_an_empty_result_when_no_volume_is_read(tmp_path, monkeypatch):
@@ -329,3 +333,51 @@ def test_own_minus_other_compares_rises_and_leaves_out_unmeasured_flights():
     assert weight.tolist() == [2.0, 4.0]
     empty, none = polar.own_minus_other(own, [first.iloc[:0]])
     assert empty.empty and none.empty
+
+
+def test_collect_many_reads_the_sweeps_once_for_every_set_of_paths(monkeypatch):
+    masks = {
+        "west": np.array([[True, False, False], [False, False, False]]),
+        "east": np.array([[False, False, True], [False, False, True]]),
+    }
+
+    class Cache:  # pylint: disable=too-few-public-methods
+        """Every gate of the one tilt is inside the envelope."""
+
+        def __init__(self, *_args):
+            pass
+
+        def get(self, _tilt, _shape):
+            return SimpleNamespace(lat=np.zeros(SHAPE)), np.ones(SHAPE, bool)
+
+    reads = []
+
+    def sweeps(*_args):
+        reads.append(1)
+        for minute in (50, 70):
+            features = np.full((*SHAPE, len(polar.FEATURES)), float(minute))
+            yield _sweep(minute), features, np.ones(SHAPE, bool), None
+
+    monkeypatch.setattr(polar, "SectorCache", Cache)
+    monkeypatch.setattr(polar, "iter_sweeps", sweeps)
+    monkeypatch.setattr(grids, "path_mask", lambda _s, _site, _t, path: masks[path])
+    flights = pd.DataFrame(
+        {"flight_id": ["a"], "takeoff": [3600.0], "landing": [4800.0], "train": [True]}
+    )
+    data = model.Dataset(
+        flights,
+        {"a": "west"},
+        (np.array(["a"]), np.array([3600.0]), np.array([4800.0])),
+        [],
+        np.empty(0),
+    )
+    found = polar.collect_many("KHDC", Path("."), data, [{"a": "west"}, {"a": "east"}])
+    assert len(reads) == 1
+    (west, west_rows), (east, east_rows) = found
+    assert west["period"].tolist() == east["period"].tolist() == ["control", "during"]
+    assert west_rows.shape == (2, len(polar.FEATURES)) and east_rows.shape == (
+        4,
+        len(polar.FEATURES),
+    )
+    assert west_rows[:, 0].tolist() == [50.0, 70.0]
+    assert east_rows[:, 0].tolist() == [50.0, 50.0, 70.0, 70.0]

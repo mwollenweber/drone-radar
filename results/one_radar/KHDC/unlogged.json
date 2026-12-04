@@ -679,8 +679,8 @@
       "share_hits_all_one_way": 1.0,
       "share_movement_matches_doppler": 0.0,
       "share_one_way_and_matching": 0.0,
-      "doppler_vs_movement_spearman": NaN,
-      "doppler_vs_movement_p": NaN
+      "doppler_vs_movement_spearman": null,
+      "doppler_vs_movement_p": null
     },
     "by_date": {
       "KHDC": {
