@@ -448,6 +448,25 @@ def test_record_still_returns_one_when_closing_the_full_disk_fails_too(tmp_path,
     assert status["counts"]["messages"] == 1
 
 
+def test_record_returns_one_when_the_status_write_finds_the_disk_full(tmp_path, monkeypatch):
+    end = FakeEnd()
+    real = tais.Sink.write_status
+    calls = []
+
+    def write_status(self):
+        calls.append(1)
+        if len(calls) == 2:
+            raise OSError(28, "No space left on device")
+        real(self)
+
+    monkeypatch.setattr(tais, "connect", lambda _settings, _deliver: (end, end))
+    monkeypatch.setattr(tais.Sink, "write_status", write_status)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_STATUS_S", 0.05)
+    assert tais.record(_arguments(tmp_path, hours=1.0)) == 1
+    assert end.closed == ["receiver", "service"]
+
+
 def test_drain_traces_only_the_first_few_failures(tmp_path, monkeypatch, caplog):
     def broken(*_):
         raise TypeError("unexpected layout")

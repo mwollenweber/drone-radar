@@ -783,7 +783,12 @@ def record(arguments: argparse.Namespace) -> int:
     code = 0
     try:
         while not stop.wait(config.SWIM_STATUS_S):
-            sink.write_status()
+            try:
+                sink.write_status()
+            except OSError:
+                log.exception("cannot write the recording; stopping")
+                failed.set()
+                break
             counts, line = _progress(sink)
             log.info("%s", line)
             ended = "the recorder stopped writing" if not worker.is_alive() else None
