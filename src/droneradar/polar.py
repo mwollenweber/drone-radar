@@ -67,9 +67,22 @@ log = logging.getLogger(__name__)
 
 OUTPUT_FILE = "surveillance_cut.json"
 CACHE = "polar"
-FEATURES = ("z", "dz", "new", "neighbours", "zdr", "rho", "removed", "point", "new_filter")
+FEATURES = (
+    "z",
+    "dz",
+    "new",
+    "neighbours",
+    "zdr",
+    "rho",
+    "removed",
+    "point",
+    "new_filter",
+    "has_echo",
+)
 # Nested feature sets: what reflectivity alone can do, what the polarisation
-# moments add, and what the record of the clutter filters adds.
+# moments add, and what the record of the clutter filters adds. The last
+# column, ``has_echo``, only marks gates with a reflectivity: ``z`` alone cannot,
+# because an echo can be as faint as the value that stands in for no echo.
 MODELS = {"reflectivity": 4, "dual_pol": 6, "clutter_filter": 9}
 FLAGS = ("echo", "raised", "new", "point", "new_filter", "new_point", "new_ground")
 CFP_NONE, CFP_POINT, CFP_POLAR = -8.0, -7.0, -6.0
@@ -231,7 +244,8 @@ def polar_features(grid: PolarGrid, past: list[PolarGrid]) -> tuple[np.ndarray, 
         coefficient (1 where censored), the power the ground-clutter filter
         removed (``removed``, dB), whether the point-clutter filter replaced
         the gate (``point``), and, for a gate either filter acted on, the
-        share of past sweeps in which neither did (``new_filter``).
+        share of past sweeps in which neither did (``new_filter``); last,
+        whether the gate has a reflectivity at all (``has_echo``).
     """
     echo = np.isfinite(grid.refl)
     filtered = (grid.cfp == CFP_POINT) | (grid.cfp >= 0.0)
@@ -250,6 +264,7 @@ def polar_features(grid: PolarGrid, past: list[PolarGrid]) -> tuple[np.ndarray, 
             np.where(grid.cfp >= 0.0, grid.cfp, 0.0),
             (grid.cfp == CFP_POINT).astype(float),
             np.where(filtered, 1.0 - was_filtered.mean(axis=0), 0.0),
+            echo.astype(float),
         ],
         axis=-1,
     )
@@ -328,7 +343,7 @@ def measure(rows: np.ndarray) -> dict[str, Any]:
         reflectivity and correlation coefficient.
     """
     column = {name: rows[:, i] for i, name in enumerate(FEATURES)}
-    echo = column["z"] > config.EMPTY_GATE_DBZ
+    echo = column["has_echo"] > 0
     fresh = column["new_filter"] >= config.NEW_ECHO_SHARE
     return {
         "echo": bool(echo.any()),
@@ -449,6 +464,30 @@ def _elsewhere_draw(job: tuple[str, str, int, float]) -> dict[str, pd.DataFrame]
     return {flag: flight_excess(table, flag) for flag in FLAGS}
 
 
+def own_minus_other(own: pd.DataFrame, draws: list[pd.DataFrame]) -> tuple[pd.Series, pd.Series]:
+    """Set each flight's rise at its own path against its mean rise at other paths.
+
+    Args:
+        own: :func:`flight_excess` at the flights' own paths.
+        draws: :func:`flight_excess` for each draw of swapped paths.
+
+    Returns:
+        Per flight measured in at least one draw: the own weight times (own
+        rise minus the mean rise over the draws that measured it), and that
+        weight. The rise is ``excess / weight``, so a draw's sweep counts,
+        which differ with the path, do not leak into the comparison. A flight
+        no draw measured is left out rather than compared with nothing.
+    """
+    rises = [draw["excess"] / draw["weight"] for draw in draws if not draw.empty]
+    other = pd.concat(rises, axis=1).reindex(own.index).mean(axis=1) if rises else None
+    if other is None or other.notna().sum() == 0:
+        empty = pd.Series(dtype=float)
+        return empty, empty
+    kept = own[other.notna()]
+    rise = kept["excess"] / kept["weight"]
+    return kept["weight"] * (rise - other[other.notna()]), kept["weight"]
+
+
 def elsewhere(site_id: str, data_dir: Path, table: pd.DataFrame, dates: pd.Series) -> dict:
     """Right time, wrong place: compare each flight's own path with other flights' paths.
 
@@ -467,7 +506,8 @@ def elsewhere(site_id: str, data_dir: Path, table: pd.DataFrame, dates: pd.Serie
         For each name in :data:`FLAGS`: the weighted difference in percentage
         points at the flights' own paths with its by-date p-value, its mean
         and range over the draws, how many draws reach the own-path value,
-        and own path minus the mean of the draws with its by-date p-value.
+        and own path minus the mean of the draws (:func:`own_minus_other`)
+        with its by-date p-value and the number of flights it covers.
     """
     jobs = [
         (site_id, str(data_dir), seed, config.MAX_ALTITUDE_MSL_M)
@@ -483,8 +523,7 @@ def elsewhere(site_id: str, data_dir: Path, table: pd.DataFrame, dates: pd.Serie
             100.0 * draw[flag]["excess"].sum() / max(draw[flag]["weight"].sum(), 1e-9)
             for draw in draws
         ]
-        spread = pd.concat([draw[flag]["excess"] for draw in draws], axis=1)
-        net = own["excess"] - spread.reindex(own.index).mean(axis=1).fillna(0.0)
+        net, weight = own_minus_other(own, [draw[flag] for draw in draws])
         out[flag] = {
             "flights": len(own),
             "own_points": float(points),
@@ -492,7 +531,8 @@ def elsewhere(site_id: str, data_dir: Path, table: pd.DataFrame, dates: pd.Serie
             "other_points_mean": float(np.mean(other)),
             "other_points_range": [float(min(other)), float(max(other))],
             "draws_reaching_own": int(sum(value >= points for value in other)),
-            "own_minus_other_points": float(100.0 * net.sum() / max(own["weight"].sum(), 1e-9)),
+            "flights_measured_elsewhere": len(net),
+            "own_minus_other_points": float(100.0 * net.sum() / max(weight.sum(), 1e-9)),
             "own_minus_other_p_by_date": date_test(net, dates),
         }
     return out

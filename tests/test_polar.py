@@ -54,6 +54,7 @@ def test_features_compare_a_gate_with_its_own_past():
     assert _column(features, "new").tolist() == [0.0, 0.75, 1.0]
     assert _column(features, "zdr").tolist() == [3.0, 0.0, -1.0]
     assert _column(features, "rho") == pytest.approx([0.6, 1.0, 0.99])
+    assert _column(features, "has_echo").tolist() == [1.0, 1.0, 1.0]
 
 
 def test_features_read_the_clutter_filter_codes():
@@ -86,6 +87,9 @@ def _rows(**columns):
     rows[:, polar.FEATURES.index("z")] = config.EMPTY_GATE_DBZ
     for name, values in columns.items():
         rows[:, polar.FEATURES.index(name)] = values
+    if "has_echo" not in columns:
+        z = rows[:, polar.FEATURES.index("z")]
+        rows[:, polar.FEATURES.index("has_echo")] = z > config.EMPTY_GATE_DBZ
     return rows
 
 
@@ -142,7 +146,9 @@ def test_compare_shows_what_each_feature_set_adds():
     assert found["models"]["reflectivity"]["test_auc"] < 0.7
     assert found["models"]["dual_pol"]["test_auc"] > 0.95
     assert set(found["models"]["dual_pol"]["coefficients"]) == set(polar.FEATURES[:6])
-    assert len(found["models"]["clutter_filter"]["coefficients"]) == len(polar.FEATURES)
+    widest = polar.FEATURES[: polar.MODELS["clutter_filter"]]
+    assert list(found["models"]["clutter_filter"]["coefficients"]) == list(widest)
+    assert "has_echo" not in widest
 
 
 def test_compare_skips_the_models_without_held_out_flights():
@@ -289,3 +295,37 @@ def test_run_writes_an_empty_result_when_no_volume_is_read(tmp_path, monkeypatch
     polar.run(tmp_path, tmp_path / "results")
     written = (tmp_path / "results" / polar.OUTPUT_FILE).read_text(encoding="utf-8")
     assert '"radars": {}' in written
+
+
+def test_measure_counts_an_echo_as_faint_as_the_empty_gate_value():
+    faint = config.EMPTY_GATE_DBZ - 2.0
+    found = polar.measure(
+        _rows(z=[faint, config.EMPTY_GATE_DBZ], has_echo=[1.0, 0.0], new=[1.0, 1.0])
+    )
+    assert found["echo"] and found["new"]
+    assert found["echo_gates"] == 1
+
+
+def test_features_mark_a_faint_echo_as_an_echo():
+    past = [_sweep(m) for m in range(3)]
+    now = _sweep(3, refl=[config.EMPTY_GATE_DBZ - 3.0, np.nan, np.nan])
+    features, usable = polar.polar_features(now, past)
+    assert usable[0].tolist() == [True, False, False]
+    assert _column(features, "has_echo").tolist() == [1.0, 0.0, 0.0]
+    assert polar.measure(features[usable])["echo"]
+
+
+def test_own_minus_other_compares_rises_and_leaves_out_unmeasured_flights():
+    own = pd.DataFrame(
+        {"weight": [2.0, 4.0, 1.0], "excess": [1.0, 0.0, 0.5]}, index=["a", "b", "c"]
+    )
+    # Draw sweep counts differ from the own path's: only the rise is compared.
+    first = pd.DataFrame({"weight": [10.0, 1.0], "excess": [2.0, 0.5]}, index=["a", "b"])
+    second = pd.DataFrame({"weight": [5.0], "excess": [2.0]}, index=["a"])
+    net, weight = polar.own_minus_other(own, [first, second])
+    assert list(net.index) == ["a", "b"]  # no draw measured "c"
+    assert net["a"] == pytest.approx(2.0 * (0.5 - (0.2 + 0.4) / 2))
+    assert net["b"] == pytest.approx(4.0 * (0.0 - 0.5))
+    assert weight.tolist() == [2.0, 4.0]
+    empty, none = polar.own_minus_other(own, [first.iloc[:0]])
+    assert empty.empty and none.empty
