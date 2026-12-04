@@ -281,6 +281,9 @@ class Sink:
         self._samples: Counter[str] = Counter()
         self._file: IO[str] | None = None
         self._hour = ""
+        # A later run never appends to this run's files: a run that was killed leaves its
+        # last file cut short, and a gzip stream that resumes after a cut cannot be read.
+        self._run = f"{int(self.started * 1000)}-{secrets.token_hex(2)}"
         self._flushed = 0.0
         self._lock = threading.Lock()
         (out / "samples").mkdir(parents=True, exist_ok=True)
@@ -302,7 +305,11 @@ class Sink:
             if kind != TRACK_MESSAGE:
                 self._sample(kind, payload, 2)
                 return
-            _bump(self.facilities, source_name(payload))
+            source = source_name(payload)
+            _bump(self.facilities, source)
+            if source == self.facility:
+                # Counted apart from the table by facility, which is folded and cut for display.
+                self.counts["facility_messages"] += 1
             if self._marker not in payload:
                 return
             message = parse_message(payload)
@@ -334,14 +341,14 @@ class Sink:
         return kind
 
     def _write(self, row: Row) -> None:
-        """Append a row to the file of the hour it arrived in."""
+        """Append a row to this run's file for the hour it arrived in."""
         hour = time.strftime("%Y%m%dT%H", time.gmtime(row["recv"]))
         if hour != self._hour or self._file is None:
             if self._file is not None:
                 self._file.close()
             # Stays open across calls; close() and the next hour's rotation close it.
             self._file = gzip.open(  # noqa: SIM115  pylint: disable=consider-using-with
-                self.out / f"tais-{hour}.jsonl.gz", "at", encoding="utf-8"
+                self.out / f"tais-{hour}-{self._run}.jsonl.gz", "at", encoding="utf-8"
             )
             self._hour = hour
         self._file.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -353,6 +360,11 @@ class Sink:
         self._samples[name] += 1
         safe = re.sub(r"[^\w-]", "_", name)[:60]
         (self.out / "samples" / f"{safe}-{self._samples[name]:02d}.xml").write_bytes(payload)
+
+    def fail(self) -> None:
+        """Count a message whose handling raised an error."""
+        with self._lock:
+            self.counts["failed"] += 1
 
     def drop(self) -> None:
         """Count a message that arrived faster than it could be parsed."""
@@ -395,7 +407,7 @@ class Sink:
         scratch.replace(self.out / STATUS_FILE)
         beat = {
             "t": round(time.time(), 1),
-            "facility_messages": status["track_messages_by_facility"].get(self.facility, 0),
+            "facility_messages": status["counts"].get("facility_messages", 0),
         }
         with (self.out / COVERAGE_FILE).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(beat) + "\n")
@@ -592,20 +604,41 @@ def connect(settings: Settings, deliver: Deliver) -> tuple[Any, Any]:
     return service, receiver
 
 
-def _drain(inbox: queue.Queue[tuple[float, bytes, str]], sink: Sink, stop: threading.Event) -> None:
-    """Parse and write queued messages until told to stop and the queue is empty."""
+def _drain(
+    inbox: queue.Queue[tuple[float, bytes, str]],
+    sink: Sink,
+    stop: threading.Event,
+    failed: threading.Event,
+) -> None:
+    """Parse and write queued messages until told to stop and the queue is empty.
+
+    A message that cannot be handled is logged, counted as ``failed`` and
+    skipped. A file that cannot be written (a full disk, a missing folder)
+    ends the run: ``failed`` and ``stop`` are set, so the recorder stops with
+    an error instead of dropping everything for the rest of its hours.
+    """
     while not (stop.is_set() and inbox.empty()):
         try:
-            sink.handle(*inbox.get(timeout=0.5))
+            item = inbox.get(timeout=0.5)
         except queue.Empty:
             continue
+        try:
+            sink.handle(*item)
+        except OSError:
+            log.exception("cannot write the recording; stopping")
+            failed.set()
+            stop.set()
+            return
+        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            sink.fail()
+            log.exception("could not handle a message; skipped")
 
 
 def _progress(sink: Sink) -> tuple[dict[str, int], str]:
     """Snapshot the sink's counts and describe them in one line."""
     status = sink.status()
     counts: Counter[str] = Counter(status["counts"])
-    ours = status["track_messages_by_facility"].get(sink.facility, 0)
+    ours = counts["facility_messages"]
     line = (
         f"{counts['messages']} messages ({counts['bytes'] / 1e9:.2f} GB), {ours} from "
         f"{sink.facility}; kept {sum(n for key, n in counts.items() if key.startswith('kept_'))} "
@@ -672,7 +705,8 @@ def record(arguments: argparse.Namespace) -> int:
     """Record the facility's records over the city until stopped.
 
     Stops on Ctrl-C or a termination signal, after ``--hours``, after
-    ``--max-gb`` has been received, or if the broker ends the subscription.
+    ``--max-gb`` has been received, if the broker ends the subscription, or
+    if the recording cannot be written (then with exit code 1).
     A first connection that gets no answer is tried again for a while.
 
     Args:
@@ -689,6 +723,7 @@ def record(arguments: argparse.Namespace) -> int:
     sink = Sink(arguments.out)
     inbox: queue.Queue[tuple[float, bytes, str]] = queue.Queue(maxsize=config.SWIM_QUEUE_DEPTH)
     stop = threading.Event()
+    failed = threading.Event()
 
     def deliver(received: float, payload: bytes, topic: str) -> None:
         try:
@@ -705,7 +740,7 @@ def record(arguments: argparse.Namespace) -> int:
         signal.signal(name, halt)
     log.info("connecting to %s as %s, queue %s", settings.host, settings.username, settings.queue)
     service, receiver = _connect_patiently(settings, deliver, stop)
-    worker = threading.Thread(target=_drain, args=(inbox, sink, stop), daemon=True)
+    worker = threading.Thread(target=_drain, args=(inbox, sink, stop, failed), daemon=True)
     worker.start()
     log.info("connected; writing to %s", arguments.out)
     sink.write_status()
@@ -716,8 +751,11 @@ def record(arguments: argparse.Namespace) -> int:
             sink.write_status()
             counts, line = _progress(sink)
             log.info("%s", line)
-            if receiver.is_terminated():
-                log.error("the broker ended the subscription")
+            ended = "the recorder stopped writing" if not worker.is_alive() else None
+            if ended is None and receiver.is_terminated():
+                ended = "the broker ended the subscription"
+            if ended is not None:
+                log.error("%s", ended)
                 code = 1
                 break
             if time.time() >= deadline or counts["bytes"] >= arguments.max_gb * 1e9:
@@ -733,6 +771,7 @@ def record(arguments: argparse.Namespace) -> int:
         worker.join(timeout=30)
         sink.close()
         sink.write_status()
+    code = 1 if failed.is_set() else code
     print(f"swim: wrote {arguments.out}")
     return code
 

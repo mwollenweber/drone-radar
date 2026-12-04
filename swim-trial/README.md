@@ -203,7 +203,7 @@ the logged flights.
 | --- | --- |
 | `scds.env` | Connection details and password |
 | `trust/`, `venv/` | Certificates and the Python environment |
-| `tais/tais-YYYYMMDDTHH.jsonl.gz` | The records kept, one file per hour (UTC) |
+| `tais/tais-YYYYMMDDTHH-RUN.jsonl.gz` | The records kept, one file per hour (UTC) and run of the recorder |
 | `tais/status.json` | Progress, rewritten every minute |
 | `tais/coverage.jsonl` | When the recorder was receiving |
 | `tais/record.log` | The recorder's log |
