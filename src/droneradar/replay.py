@@ -11,6 +11,11 @@ those are is read from the model file, not worked out again, so a flight log
 that has grown since the model was built cannot move a training day into the
 held-out counts. And the period around precipitation is left out before
 scoring, where the live monitor scores it and withdraws the alerts afterwards.
+
+The hover channel (reflectivity-only gates, added 2026-12-04) is replayed
+alongside the model, with its own alert counts under ``hover`` in each radar's
+summary and ``hover_`` columns in the per-flight table. It has no threshold to
+calibrate, so this replay is the only measure of its alert rate.
 """
 
 from __future__ import annotations
@@ -26,17 +31,19 @@ import numpy as np
 import pandas as pd
 
 from droneradar import config, geometry
-from droneradar.grids import stored_precip
+from droneradar.grids import hover_gates, stored_precip, sweep_hits
 from droneradar.model import (
     MODEL_FILE,
     Dataset,
     Logistic,
     Timeline,
     alert_totals,
+    envelope_sweeps,
     load_dataset,
     replay_city,
 )
 from droneradar.timeutil import iso_utc, nexrad_key_time
+from droneradar.tracking import Tracker
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +63,7 @@ _COUNTS = (
     "clusters_control",
     "alerts_control",
 )
+_HOVER_COUNTS = tuple(f"hover_{name}" for name in _COUNTS)
 
 
 def cached_volumes(scan_dir: Path, site_id: str) -> tuple[list[str], list[float]]:
@@ -80,6 +88,40 @@ def cached_volumes(scan_dir: Path, site_id: str) -> tuple[list[str], list[float]
         if precip > config.PRECIP_AREA_FRACTION:
             wet.append(nexrad_key_time(name).timestamp())
     return names, wet
+
+
+def replay_hover(site_id: str, scan_dir: Path, volumes: list[str], data: Dataset) -> Timeline:
+    """Run the cluster tracker over the hover channel's hits for the whole city.
+
+    The hover channel (:func:`droneradar.grids.hover_gates`) has no model and
+    no threshold: a hit is a new, point-like echo with no velocity inside the
+    flight envelope. The sweeps, resets and arming match :func:`replay_city`,
+    so the two timelines line up sweep for sweep.
+
+    Args:
+        site_id: Radar identifier.
+        scan_dir: Directory of cached scans.
+        volumes: Volume file names for this radar.
+        data: Flights, paths and exclusions.
+
+    Returns:
+        One entry per sweep that has a gate inside the flight envelope: its
+        time, whether the tracker was armed, the active hover clusters and
+        the clusters newly alerted on.
+    """
+    tracker = Tracker("hover")
+    timeline: Timeline = []
+    for grid, _, _, baseline, sector, eligible, reset in envelope_sweeps(
+        site_id, scan_dir, volumes, data
+    ):
+        if reset:
+            tracker = Tracker("hover")
+        hit = hover_gates(grid, baseline[0]) & eligible
+        clusters = tracker.add(sweep_hits(grid, sector, hit))
+        armed = tracker.armed(grid.time)
+        alerts = tracker.new_alerts(clusters) if armed else []
+        timeline.append((grid.time, armed, clusters, alerts))
+    return timeline
 
 
 def at_path(clusters: list[Any], lat: np.ndarray, lon: np.ndarray) -> int:
@@ -266,7 +308,9 @@ def replay_site(
             split from :func:`model_split`.
 
     Returns:
-        The radar's summary and its per-flight table.
+        The radar's summary and its per-flight table. The hover channel's
+        counts sit under ``"hover"`` in the summary and in ``hover_`` columns
+        of the table.
     """
     threshold = float(record["threshold"])
     model = Logistic.from_dict(record["model"])
@@ -274,22 +318,32 @@ def replay_site(
         threshold
     ]
     table = match_flights(timeline, data)
-    alerts, hours = alert_totals(timeline)
     train_dates = set(data.flights.loc[data.flights["train"], "date"])
     test_dates = set(data.flights.loc[~data.flights["train"], "date"])
+
+    def totals(found: Timeline) -> dict[str, Any]:
+        alerts, hours = alert_totals(found)
+        return {
+            "sweeps_scored": len(found),
+            "sweeps_armed": sum(armed for _, armed, _, _ in found),
+            "armed_hours": round(hours, 2),
+            "alerts": alerts,
+            "alerts_per_hour": round(alerts / hours, 4) if hours else None,
+            "alerts_training_days": alert_totals(found, train_dates)[0],
+            "alerts_held_out_days": alert_totals(found, test_dates)[0],
+        }
+
+    hover_timeline = replay_hover(site_id, scan_dir, volumes, data)
+    hover_table = match_flights(hover_timeline, data)
     summary = {
         "threshold": threshold,
         "volumes": len(volumes),
-        "sweeps_scored": len(timeline),
-        "sweeps_armed": sum(armed for _, armed, _, _ in timeline),
-        "armed_hours": round(hours, 2),
-        "alerts": alerts,
-        "alerts_per_hour": round(alerts / hours, 4) if hours else None,
-        "alerts_training_days": alert_totals(timeline, train_dates)[0],
-        "alerts_held_out_days": alert_totals(timeline, test_dates)[0],
+        **totals(timeline),
         **split_summary(table),
+        "hover": {**totals(hover_timeline), **split_summary(hover_table)},
     }
-    return summary, table.assign(site=site_id)
+    hover_counts = hover_table[list(_COUNTS)].add_prefix("hover_")
+    return summary, pd.concat([table, hover_counts], axis=1).assign(site=site_id)
 
 
 def run(data_dir: Path, results_dir: Path) -> None:
@@ -352,13 +406,29 @@ def run(data_dir: Path, results_dir: Path) -> None:
             config.CLUSTER_WINDOW_MIN,
             everyone["flights_alerted_control"],
         )
+        hover = summary["hover"]
+        log.info(
+            "%s hover channel: %d alerts in %.0f armed hours; %d of %d flights had a hover "
+            "alert at their path while airborne, %d in a control hour",
+            site_id,
+            hover["alerts"],
+            hover["armed_hours"],
+            hover["all_flights"]["flights_alerted_airborne"],
+            hover["all_flights"]["flights"],
+            hover["all_flights"]["flights_alerted_control"],
+        )
     per_flight = pd.concat(tables)
     # A flight is a training flight if any radar's model was fitted on its day.
     either = per_flight.groupby("flight_id", as_index=False).agg(
-        {"train": "max", **dict.fromkeys(_COUNTS, "sum")}
+        {"train": "max", **dict.fromkeys(_COUNTS, "sum"), **dict.fromkeys(_HOVER_COUNTS, "sum")}
     )
     output["alerts"] = sum(summary["alerts"] for summary in output["radars"].values())
     output["either_radar"] = split_summary(either)
+    output["hover_alerts"] = sum(s["hover"]["alerts"] for s in output["radars"].values())
+    hover_either = either[["flight_id", "train", *_HOVER_COUNTS]].rename(
+        columns=dict(zip(_HOVER_COUNTS, _COUNTS, strict=True))
+    )
+    output["hover_either_radar"] = split_summary(hover_either)
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / REPLAY_FILE).write_text(json.dumps(output, indent=2), encoding="utf-8")
     per_flight.to_csv(results_dir / REPLAY_FLIGHTS_FILE, index=False)

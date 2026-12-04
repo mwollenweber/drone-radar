@@ -121,7 +121,7 @@ def _rings(text: str) -> list[np.ndarray]:
 
 @dataclass(frozen=True)
 class SweepHits:
-    """Strict-criterion hits over the city on one Doppler sweep.
+    """The hit gates over the city on one Doppler sweep.
 
     Attributes:
         time: Mean time of the sector's radials, seconds since the Unix epoch.
@@ -129,7 +129,8 @@ class SweepHits:
         lat: Latitude of each hit gate.
         lon: Longitude of each hit gate.
         dbz: Reflectivity of each hit gate, dBZ.
-        velocity: Radial velocity of each hit gate, m/s.
+        velocity: Radial velocity of each hit gate, m/s; NaN for a hit on
+            the hover channel, whose gates carry no velocity.
     """
 
     time: float
@@ -159,6 +160,8 @@ class Cluster:
         track_heading: Direction of that movement, degrees clockwise from
             north; NaN if it cannot be estimated.
         tilts: Elevation angles, in degrees, of the sweeps that contributed.
+        channel: ``"moving"`` for hits scored by the gate model, ``"hover"``
+            for hits on reflectivity-only gates (:func:`grids.hover_gates`).
     """
 
     time: float
@@ -172,13 +175,23 @@ class Cluster:
     track_speed: float = float("nan")
     track_heading: float = float("nan")
     tilts: tuple[float, ...] = ()
+    channel: str = "moving"
 
 
 class Tracker:
-    """Turns per-sweep hits from one radar into clusters and alerts."""
+    """Turns per-sweep hits from one radar into clusters and alerts.
 
-    def __init__(self) -> None:
-        """Start with no history."""
+    Attributes:
+        channel: Label carried by every cluster this tracker produces.
+    """
+
+    def __init__(self, channel: str = "moving") -> None:
+        """Start with no history.
+
+        Args:
+            channel: Label for the clusters: ``"moving"`` or ``"hover"``.
+        """
+        self.channel = channel
         self._sweeps: deque[SweepHits] = deque()
         self._alerted: list[Cluster] = []
 
@@ -229,7 +242,7 @@ class Tracker:
         for i in np.lexsort((-sweep.dbz, -support)):
             if not eligible[i] or taken[i]:
                 continue
-            cluster = _summarise(sweep, int(i), recent, int(support[i]))
+            cluster = _summarise(sweep, int(i), recent, int(support[i]), self.channel)
             if cluster.track_speed > config.MAX_DRONE_SPEED:
                 # Too fast for a drone. Its neighbours are left free, since a
                 # seed nearby gathers different support and may move slowly.
@@ -327,7 +340,9 @@ def estimate_track(
     return float(np.hypot(v_north, v_east)), float(np.degrees(np.arctan2(v_east, v_north)) % 360.0)
 
 
-def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: int) -> Cluster:
+def _summarise(
+    sweep: SweepHits, seed: int, recent: list[SweepHits], support: int, channel: str = "moving"
+) -> Cluster:
     """Describe the cluster around one seed hit from its supporting hits."""
     lats, lons, dbz, velocity, tilts = [], [], [], [], set()
     centres = []
@@ -349,6 +364,10 @@ def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: in
     track = np.array(centres)
     speed, heading = estimate_track(track[:, 0], track[:, 1], track[:, 2])
     radial = np.concatenate(velocity)
+    # Hover hits carry no velocity: the means are over the hits that have one.
+    measured = radial[np.isfinite(radial)]
+    mean_speed = float(np.abs(measured).mean()) if measured.size else float("nan")
+    mean_radial = float(measured.mean()) if measured.size else float("nan")
     return Cluster(
         time=sweep.time,
         lat=float(np.concatenate(lats).mean()),
@@ -356,9 +375,10 @@ def _summarise(sweep: SweepHits, seed: int, recent: list[SweepHits], support: in
         sweeps_hit=support,
         sweeps_seen=len(recent),
         peak_dbz=float(np.concatenate(dbz).max()),
-        mean_speed=float(np.abs(radial).mean()),
-        radial_velocity=float(radial.mean()),
+        mean_speed=mean_speed,
+        radial_velocity=mean_radial,
         track_speed=speed,
         track_heading=heading,
         tilts=tuple(sorted(tilts)),
+        channel=channel,
     )

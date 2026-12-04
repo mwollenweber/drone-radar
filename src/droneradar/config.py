@@ -316,6 +316,24 @@ RAISED_ECHO_DB = 6.0
 NEW_ECHO_SHARE = 0.75
 SLOW_INJECT_DBZ = (-10.0, 0.0, 5.0, 10.0)
 
+# --- hover channel: reflectivity-only gates --------------------------------------
+# Added 2026-12-04, after every result in REPORT.md was known. A hovering drone
+# has no radial velocity, and both radars censor the velocity of a gate whose
+# echo sits in the clutter notch, so a hover would reach the files as a gate
+# that carries reflectivity and no velocity. Those gates were never scored: the
+# detector, the model and the slow-echo test all need a velocity. The hover
+# channel scores them. A gate is a hover candidate when its echo is in the
+# detection band, point-like (POINT_NEIGHBOUR_DB, POINT_MAX_NEIGHBOURS), has no
+# velocity, and is new: at least HOVER_RISE_DB above the gate's median over the
+# past hour. Ground clutter is reflectivity-only too, but it is always there, so
+# it does not rise. The backtest (droneradar.detect) has no baseline and relies
+# on its controls instead. Nothing here is calibrated: the live monitor's hover
+# alerts carry likelihood ratio 1, and the tracker's cluster rule is the only
+# false-alarm control. Replayed on 2026-12-04 (REPORT.md): the channel finds
+# nothing and alerts about 14 times an hour on KHDC, so the monitor runs it
+# only when asked (`--hover`). HOVER_RISE_DB was not tuned afterwards.
+HOVER_RISE_DB = RAISED_ECHO_DB
+
 # --- surveillance cuts (droneradar.polar) ---------------------------------------
 # Radars whose low tilts carry dual-polarisation surveillance sweeps.
 DUAL_POL_RADARS = ("KHDC",)

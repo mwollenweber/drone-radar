@@ -68,8 +68,25 @@ base rate of logged flights near the spot: at most 1.11% on the log as of
 2026-12-02, which is labelled "very low". The label is computed, not fixed,
 and would change if the log or a rebuilt model did.
 
+**The hover channel.** Added 2026-12-04. The model scores only gates that
+carry a velocity, and a hovering drone has none, so the monitor also watches
+the gates with reflectivity and no velocity, where the radars' clutter
+filters leave a hover. A new, point-like echo there (at least 6 dB above the
+gate's median over the past hour, in the detection band, inside the flight
+envelope) is a hover hit, and the same cluster rule turns hover hits into
+alerts headed `SUSPECTED HOVERING DRONE`, with `channel` set to `hover` in
+`alerts.csv`. The channel has no held-out test and no threshold: its
+confidence is the base rate alone. **It is off unless `--hover` is given.**
+Replayed over the cached radar it raised 13.7 alerts an hour on KHDC and 1.0
+on TMSY, and hover clusters were no more common under a path while the drone
+was airborne than in the hours around it (see
+[REPORT.md](REPORT.md#reflectivity-only-gates-the-hover-channel)). Ground
+clutter is reflectivity-only too, and the rise above the baseline and the
+tracker's quiet-period rule do not reject enough of it.
+
 Options: `--once` (process what is available and exit), `--interval SECONDS`,
-`--min-confidence P` and `--near-known-only` (filters on what is printed).
+`--min-confidence P` and `--near-known-only` (filters on what is printed),
+`--hover` (alerts from the hover channel as well).
 `drone-radar --radars KHDC monitor` scores one radar. The other is still
 downloaded and read for precipitation, because the model was calibrated with
 rain on either radar holding detection.
@@ -97,7 +114,9 @@ while it is airborne; alerts in the 13 minutes after landing and in the
 control hour either side are counted separately. Read the held-out counts:
 training-day flights were used to fit the model and its threshold. Which days
 were training days is read from the model file, so the replay needs a model
-file written by the current `model` step.
+file written by the current `model` step. The hover channel is replayed
+alongside the model: its alert counts are under `hover` in each radar's
+summary and in the `hover_` columns of the per-flight table.
 
 ### Allowing for unlogged aircraft, and looking for rotor blades
 
@@ -134,6 +153,9 @@ Two more steps test what the detector never reads:
 `slow` repeats the path test with the speed floor removed, for drones that
 hover or fly across the beam: once for echo slower than 1 m/s and once for
 0 to 20 m/s. It needs the cached scans and writes `results/slow_echo.json`.
+Both bands still need a velocity; the gates with reflectivity and no velocity
+are scored by the hover channel (`analyze` reports it as the `hover`
+criterion, and `replay` and `monitor` run it alongside the model).
 
 `polar` reads the surveillance cut of KHDC's two lowest tilts from the raw
 volumes (every raw KHDC volume is read the first time; the result is cached

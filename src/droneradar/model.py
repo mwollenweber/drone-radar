@@ -613,6 +613,42 @@ def score_thresholds(
     return sorted({float(value) for value in np.quantile(pooled, config.SCORE_QUANTILES)})
 
 
+def envelope_sweeps(
+    site_id: str, scan_dir: Path, volumes: list[str], data: Dataset
+) -> Iterator[tuple[Any, np.ndarray, np.ndarray, Any, Any, np.ndarray, bool]]:
+    """Walk the dry sweeps that hold a gate inside the flight envelope.
+
+    A sweep of a tilt with no such gate is left out: it cannot hold a hit, so
+    it must not count as a sweep that saw a spot quiet. The live monitor
+    follows the same rule.
+
+    Args:
+        site_id: Radar identifier.
+        scan_dir: Directory of cached scans.
+        volumes: Volume file names for this radar.
+        data: Flights, paths and exclusions.
+
+    Yields:
+        The sweep, its features, its usable-gate mask and its baseline (as
+        :func:`iter_sweeps`), the sweep's sector grid, the gates inside the
+        envelope, and whether the gap since the previous such sweep exceeds
+        :data:`config.TRACKER_RESET_GAP_S`, so that a tracker should start
+        over.
+    """
+    cache = SectorCache(config.RADARS[site_id], data.boundary, data.sites)
+    previous = 0.0
+    for grid, features, usable, baseline in iter_sweeps(
+        scan_dir, site_id, volumes, data.wet_starts
+    ):
+        found = cache.get(grid.tilt, grid.refl.shape)
+        if found is None or not found[1].any():
+            continue
+        sector, eligible = found
+        reset = grid.time - previous > config.TRACKER_RESET_GAP_S
+        previous = grid.time
+        yield grid, features, usable, baseline, sector, eligible, reset
+
+
 def replay_city(
     site_id: str,
     scan_dir: Path,
@@ -637,19 +673,13 @@ def replay_city(
         the flight envelope: its time, whether the tracker was armed, the
         active clusters and the clusters newly alerted on.
     """
-    site = config.RADARS[site_id]
-    cache = SectorCache(site, data.boundary, data.sites)
     trackers = {threshold: Tracker() for threshold in thresholds}
     timeline: dict[float, Timeline] = {t: [] for t in trackers}
-    previous = 0.0
-    for grid, features, usable, _ in iter_sweeps(scan_dir, site_id, volumes, data.wet_starts):
-        found = cache.get(grid.tilt, grid.refl.shape)
-        if found is None or not found[1].any():
-            continue  # no gate that could hold a hit: not a sweep that saw a spot quiet
-        sector, eligible = found
-        if grid.time - previous > config.TRACKER_RESET_GAP_S:
+    for grid, features, usable, _, sector, eligible, reset in envelope_sweeps(
+        site_id, scan_dir, volumes, data
+    ):
+        if reset:
             trackers = {threshold: Tracker() for threshold in thresholds}
-        previous = grid.time
         scores = np.where(usable & eligible, model.score(features), 0.0)
         for threshold, tracker in trackers.items():
             hit = scores > threshold

@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-02T16:09:25Z",
+  "generated_utc": "2026-12-04T21:51:39Z",
   "thresholds": {
     "HIT_DBZ_MIN": -5.0,
     "HIT_DBZ_MAX": 30.0,
@@ -8,6 +8,7 @@
     "VELOCITY_TOLERANCE": 1.0,
     "POINT_NEIGHBOUR_DB": 6.0,
     "POINT_MAX_NEIGHBOURS": 3,
+    "HOVER_RISE_DB": 6.0,
     "PRECIP_DBZ": 20.0,
     "PRECIP_AREA_FRACTION": 0.01,
     "CONTROL_MINUTES": 60,
@@ -63,6 +64,23 @@
             "hits": 213,
             "rate": 0.42771084337349397
           }
+        },
+        "hover": {
+          "during": {
+            "sweeps": 214,
+            "hits": 104,
+            "rate": 0.48598130841121495
+          },
+          "prepost": {
+            "sweeps": 598,
+            "hits": 289,
+            "rate": 0.48327759197324416
+          },
+          "ctrlday": {
+            "sweeps": 498,
+            "hits": 213,
+            "rate": 0.42771084337349397
+          }
         }
       },
       "tests": {
@@ -90,6 +108,18 @@
           "p_greater": 0.00448,
           "p_two_sided": 0.00896
         },
+        "hover_vs_prepost": {
+          "n_pairs": 26,
+          "mean_difference": -0.02217835849857432,
+          "p_greater": 0.70164,
+          "p_two_sided": 0.59674
+        },
+        "hover_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.06921364491708623,
+          "p_greater": 0.13233,
+          "p_two_sided": 0.26466
+        },
         "peak_dbz_vs_prepost": {
           "n_pairs": 20,
           "mean_difference": 0.4940384020826908,
@@ -115,6 +145,12 @@
           "mean_difference": 0.1203251498164858,
           "p_greater": 0.04331,
           "p_two_sided": 0.08662
+        },
+        "hover_prepost_vs_ctrlday": {
+          "n_pairs": 26,
+          "mean_difference": 0.09139200341566053,
+          "p_greater": 0.05271,
+          "p_two_sided": 0.10542
         }
       }
     },
@@ -157,6 +193,23 @@
             "hits": 315,
             "rate": 0.6589958158995816
           }
+        },
+        "hover": {
+          "during": {
+            "sweeps": 242,
+            "hits": 5,
+            "rate": 0.02066115702479339
+          },
+          "prepost": {
+            "sweeps": 653,
+            "hits": 19,
+            "rate": 0.02909647779479326
+          },
+          "ctrlday": {
+            "sweeps": 478,
+            "hits": 19,
+            "rate": 0.0397489539748954
+          }
         }
       },
       "tests": {
@@ -184,6 +237,18 @@
           "p_greater": 0.03398,
           "p_two_sided": 0.06796
         },
+        "hover_vs_prepost": {
+          "n_pairs": 23,
+          "mean_difference": -0.0002914428611159945,
+          "p_greater": 0.50449,
+          "p_two_sided": 0.99854
+        },
+        "hover_vs_ctrlday": {
+          "n_pairs": 23,
+          "mean_difference": -0.010912052568062798,
+          "p_greater": 0.73933,
+          "p_two_sided": 0.52212
+        },
         "peak_dbz_vs_prepost": {
           "n_pairs": 22,
           "mean_difference": 0.23295447017954346,
@@ -209,6 +274,12 @@
           "mean_difference": 0.044029509607337314,
           "p_greater": 0.24766,
           "p_two_sided": 0.49532
+        },
+        "hover_prepost_vs_ctrlday": {
+          "n_pairs": 24,
+          "mean_difference": -0.010178084302490687,
+          "p_greater": 0.86512,
+          "p_two_sided": 0.27068
         }
       }
     }

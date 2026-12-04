@@ -51,6 +51,8 @@ source-roots = ["src"]
 
 [tool.pylint.format]
 max-line-length = 100
+# monitor.py passed 1000 lines when the hover channel was added (2026-12-04).
+max-module-lines = 1100
 
 [tool.pylint.design]
 max-args = 8
