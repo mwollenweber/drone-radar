@@ -332,3 +332,33 @@ DEFAULT_RESULTS_DIR = Path("results")
 # Set by the CLI (--volume-dir) so that a second data directory can reuse the
 # radar volumes already cached by the first.
 VOLUME_DIR: Path | None = None
+
+# --- FAA SWIM terminal-track trial (added 2026-12-03, exploratory) ----------------
+# The FAA publishes what each approach-control radar system is tracking through
+# its free SWIM Cloud Distribution Service: the TAIS service of the STDDS
+# product. The trial records the New Orleans facility's records over the city
+# and asks whether any that carry no transponder follow logged flights.
+
+# STARS facility whose records are kept (New Orleans approach control).
+SWIM_FACILITY = "MSY"
+# South, west, north, east, in degrees. The flight layer's extent on 2026-12-03
+# was 29.91 to 30.08 N, 90.15 to 89.86 W; the box adds a margin and stops short
+# of the airport itself (90.26 W), whose surface traffic is not wanted.
+SWIM_BBOX = (29.85, -90.25, 30.15, -89.80)
+# ZLIB level for the connection, 0 (off) to 9. Off by default: the broker
+# address the portal gives is its TLS port, and a broker that does not offer
+# compression there refuses the connection.
+SWIM_COMPRESSION_LEVEL = 0
+# Raw messages of each kind kept for inspection, because the feed's handling of
+# returns with no transponder is not documented anywhere that could be read.
+SWIM_SAMPLE_COUNT = 20
+# Messages waiting to be parsed before new ones are dropped.
+SWIM_QUEUE_DEPTH = 20_000
+# Stop after this much has been received. The whole STDDS product is about
+# 3 MB/s nationwide, and the FAA asks heavy users (200 GB a day) to register.
+SWIM_MAX_GB = 50.0
+# Seconds between writes of the progress file and of buffered records.
+SWIM_STATUS_S = 60.0
+SWIM_FLUSH_S = 10.0
+# Path vertices closer together than this are skipped when measuring distance.
+SWIM_PATH_STEP_M = 25.0
