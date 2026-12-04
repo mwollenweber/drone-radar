@@ -437,7 +437,7 @@ def test_record_gives_up_after_the_set_number_of_attempts(tmp_path, monkeypatch)
     monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
     monkeypatch.setattr(config, "SWIM_CONNECT_ATTEMPTS", 3)
     monkeypatch.setattr(config, "SWIM_CONNECT_WAIT_S", 0.0)
-    with pytest.raises(ConnectionError, match="in 3 attempts: RuntimeError: Session connect"):
+    with pytest.raises(tais.UnreachableError, match="in 3 attempts: RuntimeError: Session connect"):
         tais.record(_arguments(tmp_path))
     assert len(calls) == 3
 

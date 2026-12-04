@@ -64,6 +64,12 @@ _REFUSED_HINT = (
     "Connection Username and Connection Password, which differ from the portal's sign-in name "
     "and password, and SCDS_HOST must be its JMS Connection URL"
 )
+
+
+class UnreachableError(ConnectionError):
+    """The broker never answered. Unlike a refused sign-in, this is worth trying again later."""
+
+
 _ROOT = re.compile(rb"<(?:[\w.-]+:)?([A-Za-z][\w.-]*)[\s/>]")
 _SOURCE = re.compile(rb"<(?:[\w.-]+:)?src>\s*([\w-]{1,12})\s*<")
 _PEM = re.compile(r"-----BEGIN CERTIFICATE-----.*?-----END CERTIFICATE-----", re.DOTALL)
@@ -636,8 +642,9 @@ def _connect_patiently(
         The messaging service and the receiver.
 
     Raises:
-        ConnectionError: If the sign-in is refused, the broker never answers,
-            Solace's client is not installed, or ``stop`` is set first.
+        UnreachableError: If the broker never answers.
+        ConnectionError: If the sign-in is refused, Solace's client is not
+            installed, or ``stop`` is set first.
     """
     attempt = 0
     while True:
@@ -654,7 +661,7 @@ def _connect_patiently(
             if name in _REFUSED:
                 raise ConnectionError(f"{_REFUSED_HINT} ({name}: {exc})") from exc
             if attempt >= config.SWIM_CONNECT_ATTEMPTS:
-                raise ConnectionError(
+                raise UnreachableError(
                     f"could not connect in {attempt} attempts: {name}: {exc}"
                 ) from exc
             log.warning(

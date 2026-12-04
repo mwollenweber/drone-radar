@@ -611,7 +611,9 @@ def main(argv: list[str] | None = None) -> int:
         argv: Command line, without the program name; ``sys.argv`` if None.
 
     Returns:
-        Process exit code.
+        Process exit code: 2 for a mistake that running again will not fix
+        (missing settings, a refused sign-in), 3 if the broker never answered,
+        which a service manager may try again.
     """
     arguments = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=_LOG_FORMAT)
@@ -624,6 +626,9 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger().addHandler(keep)
     try:
         return int(arguments.run(arguments))
+    except tais.UnreachableError as exc:
+        print(f"swim: {exc}", file=sys.stderr)
+        return 3
     except (ValueError, FileNotFoundError, ConnectionError) as exc:
         print(f"swim: {exc}", file=sys.stderr)
         return 2
