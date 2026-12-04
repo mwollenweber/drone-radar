@@ -278,3 +278,14 @@ def test_elsewhere_sets_the_own_path_against_the_swapped_draws(monkeypatch):
     assert found["new_point"]["own_minus_other_p_by_date"] < 0.001
     assert found["echo"]["own_points"] == 0.0
     assert found["echo"]["draws_reaching_own"] == 4
+
+
+def test_run_writes_an_empty_result_when_no_volume_is_read(tmp_path, monkeypatch):
+    data = SimpleNamespace(boundary=[], wet_starts=None)
+    plan = pd.DataFrame({"site": ["KHDC"], "volume": ["v"], "local_path": ["v"]})
+    monkeypatch.setattr(polar, "load_dataset", lambda data_dir: (data, plan))
+    monkeypatch.setattr(polar, "map_volumes", lambda *args: [])
+    monkeypatch.setattr(config, "RADARS", {"TMSY": config.ALL_RADARS["TMSY"]})
+    polar.run(tmp_path, tmp_path / "results")
+    written = (tmp_path / "results" / polar.OUTPUT_FILE).read_text(encoding="utf-8")
+    assert '"radars": {}' in written

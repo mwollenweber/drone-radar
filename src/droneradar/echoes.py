@@ -28,6 +28,27 @@ from droneradar.tracking import Cluster, SweepHits, Tracker
 
 _DAY_PARTS = (("night", 22, 5), ("morning", 5, 11), ("afternoon", 11, 17), ("evening", 17, 22))
 _QUANTILES = (0.1, 0.5, 0.9)
+# Columns of :func:`alert_table`, so a radar with no alert still gives a table
+# with every column.
+ALERT_COLUMNS = (
+    "site",
+    "time",
+    "time_utc",
+    "local_date",
+    "local_hour",
+    "month",
+    "held_out",
+    "lat",
+    "lon",
+    "peak_dbz",
+    "radial_speed_m_s",
+    "doppler_m_s",
+    "track_speed_m_s",
+    "range_rate_m_s",
+    "sky_hits",
+    "sweeps_hit",
+    "sweeps_seen",
+)
 
 
 # --- One radar's replay, keeping the hits behind the alerts ----------------------
@@ -275,7 +296,7 @@ def alert_table(watched: Watch, train_dates: set[Any]) -> pd.DataFrame:
                 "sweeps_seen": alert.sweeps_seen,
             }
         )
-    return pd.DataFrame(rows)
+    return pd.DataFrame(rows, columns=list(ALERT_COLUMNS))
 
 
 def _day_part(hour: int) -> str:

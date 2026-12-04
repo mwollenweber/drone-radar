@@ -131,3 +131,17 @@ def test_collect_returns_nothing_when_no_sweep_crosses_a_path(monkeypatch):
     empty = (pd.DataFrame(), np.empty((0, len(grids.FEATURE_NAMES))))
     monkeypatch.setattr(blades, "collect_bags", lambda *args: empty)
     assert blades.collect("KHDC", None, [], None).empty
+
+
+def test_run_logs_every_test_whatever_the_wide_levels(tmp_path, monkeypatch):
+    bags = pd.DataFrame({"flight_id": ["f"], "period": ["during"]})
+    rates = {"rate_during": 0.5, "rate_control": 0.25}
+    monkeypatch.setattr(
+        blades, "dataset_with_scans", lambda data_dir: (None, {"TMSY": (["v"], [])})
+    )
+    monkeypatch.setattr(blades, "collect", lambda *args: bags)
+    monkeypatch.setattr(blades, "compare", lambda found: {flag: rates for flag in blades.flags()})
+    monkeypatch.setattr(config, "RADARS", {"TMSY": config.ALL_RADARS["TMSY"]})
+    monkeypatch.setattr(config, "FAINT_WIDE_M_S", 5.0)  # not one of WIDE_SPECTRUM_M_S
+    blades.run(tmp_path, tmp_path / "results")
+    assert (tmp_path / "results" / blades.OUTPUT_FILE).exists()

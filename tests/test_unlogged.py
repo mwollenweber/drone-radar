@@ -402,3 +402,62 @@ def test_implied_flights_uses_the_top_of_the_recall_interval():
     high = record["recall_ci95"][1]
     assert record["fewest_flights_needed"] == pytest.approx(300 / high)
     assert record["fewest_flights_needed_per_armed_hour"] == pytest.approx(300 / high / 500.0)
+
+
+def test_a_replay_with_no_alert_still_gives_every_summary():
+    data = _dataset(2)
+    watched = _watch(np.arange(0.0, 9000.0, 300.0), [NO_HITS] * 30)
+    raised = echoes.alert_table(watched, set())
+    assert list(raised.columns) == list(echoes.ALERT_COLUMNS)
+    pathless = unlogged.flights_without_path(
+        data, pd.DataFrame(columns=["flight_id", "latitude", "longitude"])
+    )
+    alerts = unlogged.label_alerts(raised, data, pathless)
+    assert alerts.empty
+    assert {"attribution", "control_flight_id", "clear_sky", "motion"} <= set(alerts.columns)
+    unattributed = alerts[alerts["attribution"] == unlogged.UNATTRIBUTED]
+    watches = {"TMSY": watched}
+    assert (
+        unlogged.association(alerts[alerts["held_out"].astype(bool)], watches, data)["flights"] == 2
+    )
+    assert unlogged.candidates(unattributed, ["TMSY"])["under_clear_sky"] == 0
+    assert unlogged.describe(unattributed, [watched], data)["alerts"] == 0
+    assert unlogged.radar_record(watched, alerts, data)["alerts"] == 0
+
+
+def test_alert_table_columns_match_its_rows():
+    alert = tracking.Cluster(
+        3600.0, LAT, LON, 3, 4, 10.0, 3.0, radial_velocity=3.0, track_speed=2.0, track_heading=0.0
+    )
+    table = echoes.alert_table(_watch([3600.0], [NO_HITS], [alert]), set())
+    assert list(table.columns) == list(echoes.ALERT_COLUMNS)
+    assert table.notna().all(axis=None)
+
+
+def test_placebo_test_moves_alerts_by_local_days_across_a_clock_change(monkeypatch):
+    # US clocks went back on 2026-11-01. The flight is at 14:00 local on 2026-11-02;
+    # the alert is at its path at 14:10 local three days earlier, under daylight time.
+    local = pd.Timestamp("2026-11-02 14:00", tz="America/Chicago")
+    takeoff = local.timestamp()
+    table = pd.DataFrame(
+        {
+            "flight_id": ["f"],
+            "takeoff": [takeoff],
+            "landing": [takeoff + 1200.0],
+            "date": [local.date()],
+            "train": [False],
+        }
+    )
+    data = model.Dataset(
+        table,
+        {"f": (np.array([LAT, LAT]), np.array([LON, LON + 0.001]))},
+        (np.array(["f"]), np.array([takeoff]), np.array([takeoff + 1200.0])),
+        [],
+        np.empty(0),
+        (np.array([LAT]), np.array([LON])),
+    )
+    earlier = pd.Timestamp("2026-10-30 14:10", tz="America/Chicago").timestamp()
+    monkeypatch.setattr(config, "PLACEBO_DAY_SHIFTS", (3,))
+    result = unlogged.placebo_test(_alerts([(earlier, LAT, LON)]), data)
+    assert result["moved_alerts_while_a_flight_was_up"] == 1
+    assert result["moved_of_those_at_its_path"] == 1

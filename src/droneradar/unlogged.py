@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import logging
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +41,7 @@ from droneradar.echoes import Watch, alert_table, coincidence, describe, motion,
 from droneradar.flights import load_frame
 from droneradar.model import FLIGHTS_FILE, MODEL_FILE, Dataset, load_dataset
 from droneradar.replay import cached_scans, model_split, wet_times
-from droneradar.timeutil import iso_utc
+from droneradar.timeutil import iso_utc, shift_local_days
 
 log = logging.getLogger(__name__)
 
@@ -322,7 +323,29 @@ def attribute(alerts: pd.DataFrame, data: Dataset, pathless: pd.DataFrame) -> pd
             if control:
                 row["control_flight_id"] = ids[min(control)[1]]
         rows.append(row)
-    return pd.concat([alerts.reset_index(drop=True), pd.DataFrame(rows)], axis=1)
+    added = pd.DataFrame(
+        rows,
+        columns=["attribution", "flight_id", "relation", "flight_distance_m", "control_flight_id"],
+    )
+    return pd.concat([alerts.reset_index(drop=True), added], axis=1)
+
+
+def label_alerts(raised: pd.DataFrame, data: Dataset, pathless: pd.DataFrame) -> pd.DataFrame:
+    """Attribute the alerts and mark the sky and motion each was raised under.
+
+    Args:
+        raised: Alerts from :func:`echoes.alert_table`, every radar together.
+        data: Flights and paths.
+        pathless: Output of :func:`flights_without_path`.
+
+    Returns:
+        :func:`attribute`'s table with ``clear_sky`` and ``motion`` added;
+        every column is there even when there is no alert.
+    """
+    alerts = attribute(raised, data, pathless)
+    alerts["clear_sky"] = (alerts["sky_hits"] <= config.CROWDED_SKY_HITS).astype(bool)
+    alerts["motion"] = motion(alerts)
+    return alerts
 
 
 def exposure(watched: Watch, data: Dataset) -> pd.DataFrame:
@@ -402,9 +425,11 @@ def exposure_test(strata: pd.DataFrame) -> dict[str, Any]:
 def placebo_test(alerts: pd.DataFrame, data: Dataset) -> dict[str, Any]:
     """Test alerts against the flights of other days at the same time of day.
 
-    Each alert keeps its place and is moved a whole number of days earlier or
-    later. If a flight is airborne (or just landed) at the moved time, the
-    alert either lies at that flight's path or it does not. Alerts that only
+    Each alert keeps its place and is moved a whole number of local days
+    earlier or later, to the same local wall-clock time, so a shift across a
+    daylight-saving change does not move it an hour. If a flight is airborne
+    (or just landed) at the moved time, the alert either lies at that
+    flight's path or it does not. Alerts that only
     gather near launch sites, or at the hours NOPD flies, lie at the paths of
     other days' flights as often as at their own day's. Flights that are in
     the air together tend to be at one scene; moving whole days keeps that
@@ -440,8 +465,12 @@ def placebo_test(alerts: pd.DataFrame, data: Dataset) -> dict[str, Any]:
         for a in np.flatnonzero(box):
             placed[a, j] = path_distance(lat[a], lon[a], path) <= reach
 
+    instants = [datetime.fromtimestamp(value, UTC) for value in moment[:, 0]]
+
     def tally(days: int) -> tuple[int, int]:
-        moved = moment + days * 86_400.0
+        moved = np.array(
+            [shift_local_days(instant, days).timestamp() for instant in instants], dtype=float
+        )[:, None]
         timed = (takeoff <= moved) & (moved <= landing)
         return int((timed & placed).any(axis=1).sum()), int(timed.any(axis=1).sum())
 
@@ -657,9 +686,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
         data_dir, results_dir, data, model_file["radars"]
     )
     pathless = flights_without_path(data, load_frame(data_dir / "flights" / "socrata.csv"))
-    alerts = attribute(raised, data, pathless)
-    alerts["clear_sky"] = alerts["sky_hits"] <= config.CROWDED_SKY_HITS
-    alerts["motion"] = motion(alerts)
+    alerts = label_alerts(raised, data, pathless)
     held_out = Dataset(
         data.flights[data.flights["flight_id"].isin(held_out_ids)],
         data.paths,
@@ -688,7 +715,9 @@ def run(data_dir: Path, results_dir: Path) -> None:
         },
         "association": {
             "all_flights": association(alerts, watches, data),
-            "held_out_flights": association(alerts[alerts["held_out"]], watches, held_out),
+            "held_out_flights": association(
+                alerts[alerts["held_out"].astype(bool)], watches, held_out
+            ),
         },
         "candidates": candidates(unattributed, list(watches)),
         "unattributed": describe(unattributed, everyone, data),

@@ -545,8 +545,11 @@ def run(data_dir: Path, results_dir: Path) -> None:
     """
     data, plan = load_dataset(data_dir)
     plan = plan[plan["site"].isin(config.DUAL_POL_RADARS)]
-    records = pd.DataFrame(map_volumes(polar_to_cache, data_dir, plan, data.boundary, CACHE))
-    for error, count in records.loc[records.get("error", "") != "", "error"].value_counts().items():
+    records = pd.DataFrame(
+        map_volumes(polar_to_cache, data_dir, plan, data.boundary, CACHE),
+        columns=["site", "volume", "sweeps", "error"],
+    )
+    for error, count in records.loc[records["error"] != "", "error"].value_counts().items():
         log.warning("%d volumes not read: %s", count, error)
     data.wet_starts = wet_times(cached_scans(data_dir / "scan"))
     output: dict[str, Any] = {

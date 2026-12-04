@@ -219,13 +219,15 @@ def run(data_dir: Path, results_dir: Path) -> None:
             log.warning("%s: no sweeps at any flight path", site_id)
             continue
         output["radars"][site_id] = compare(bags)
-        wide = output["radars"][site_id][f"wide_{config.FAINT_WIDE_M_S:g}"]
-        log.info(
-            "%s: wide echo on %.1f%% of airborne sweeps, %.1f%% of control sweeps",
-            site_id,
-            100.0 * wide["rate_during"],
-            100.0 * wide["rate_control"],
-        )
+        for flag in flags():
+            found = output["radars"][site_id][flag]
+            log.info(
+                "%s %s: %.1f%% of airborne sweeps, %.1f%% of control sweeps",
+                site_id,
+                flag,
+                100.0 * found["rate_during"],
+                100.0 * found["rate_control"],
+            )
     results_dir.mkdir(parents=True, exist_ok=True)
     (results_dir / OUTPUT_FILE).write_text(json.dumps(output, indent=2) + "\n", encoding="utf-8")
     print(f"blades: wrote {results_dir / OUTPUT_FILE}")

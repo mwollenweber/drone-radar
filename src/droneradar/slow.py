@@ -233,7 +233,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
             with speed_band(low, high):
                 found = run_band(site_id, data_dir / "scan", volumes, data) if volumes else {}
             if not found:
-                log.warning("%s: no sweeps at any flight path", site_id)
+                log.warning("%s %s band: no sweeps at any flight path", site_id, name)
                 continue
             output["radars"][site_id][name] = found
             log.info(
