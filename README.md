@@ -199,6 +199,13 @@ little data, keeps the record it already has in `monitor_model.json`, marked
 `carried_from_utc`; the totals and bounds at the top of the file then describe
 the latest run only.
 
+## Running it on AWS
+
+The monitor and the FAA recorder have to run all the time, which a laptop
+cannot do. [deploy/aws/README.md](deploy/aws/README.md) moves the whole
+project to AWS for about $13.50 a month: a small always-on server for those
+two, and a large machine that exists only while a radar analysis runs.
+
 ## Checks
 
 ```bash
@@ -236,3 +243,5 @@ the latest run only.
 - `docs/`: a draft records request for the FAA's airport radar recordings
 - `swim-trial/`: the trial's own README, its run script, the example
   connection file, and two checks that need no FAA account
+- `deploy/aws/`: running the project on AWS: one script that manages it,
+  the server's set-up, the analysis machine's network and run script
