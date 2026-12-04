@@ -1,5 +1,5 @@
 {
-  "generated_utc": "2026-12-03T18:59:41Z",
+  "generated_utc": "2026-12-04T05:16:07Z",
   "model_generated_utc": "2026-12-03T17:57:59Z",
   "max_altitude_m": 334.36560000000003,
   "path_level": {
@@ -232,11 +232,11 @@
         "alerts_while_a_flight_was_up": 366,
         "of_those_at_its_path": 6,
         "share": 0.01639344262295082,
-        "moved_alerts_while_a_flight_was_up": 2340,
-        "moved_of_those_at_its_path": 34,
-        "moved_share": 0.01452991452991453,
-        "expected_at_path": 5.317948717948718,
-        "p_greater": 0.44005011593770216
+        "moved_alerts_while_a_flight_was_up": 2412,
+        "moved_of_those_at_its_path": 39,
+        "moved_share": 0.01616915422885572,
+        "expected_at_path": 5.9179104477611935,
+        "p_greater": 0.5422650133802924
       }
     },
     "held_out_flights": {
@@ -257,11 +257,11 @@
         "alerts_while_a_flight_was_up": 199,
         "of_those_at_its_path": 4,
         "share": 0.020100502512562814,
-        "moved_alerts_while_a_flight_was_up": 482,
-        "moved_of_those_at_its_path": 4,
-        "moved_share": 0.008298755186721992,
-        "expected_at_path": 1.6514522821576763,
-        "p_greater": 0.08525269635763212
+        "moved_alerts_while_a_flight_was_up": 493,
+        "moved_of_those_at_its_path": 2,
+        "moved_share": 0.004056795131845842,
+        "expected_at_path": 0.8073022312373225,
+        "p_greater": 0.009188856255062126
       }
     }
   },

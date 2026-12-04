@@ -558,8 +558,9 @@ excluded 1 after a rebuild.
 ## Higher ceiling, unlogged aircraft and rotor blades
 
 Added 2026-12-03. Runs: model 2026-12-03T17:57:59Z, replay
-2026-12-03T18:58:14Z, unlogged 2026-12-03T18:59:41Z, blades
-2026-12-03T19:00:02Z. The files in `results/`
+2026-12-03T18:58:14Z, unlogged 2026-12-03T18:59:41Z (rerun
+2026-12-04T05:16:07Z with alerts moved by local days; only the other-days
+test changed), blades 2026-12-03T19:00:02Z. The files in `results/`
 are now from these runs. The 400 ft figures in the section above are left as
 written and repeated here wherever the two are compared.
 
@@ -584,7 +585,8 @@ This section changes two assumptions and asks two further questions.
   conclusion. Neither radar separates logged flights from the hour around
   them.
 - Allowing for unlogged aircraft does not rescue detection. The alerts do not
-  follow logged flights more than chance predicts, the two radars do not
+  follow logged flights more than chance predicts (one held-out comparison
+  reaches p 0.009, but its chance rate rests on 2 alerts), the two radars do not
   confirm each other, and in bulk the unexplained echoes behave like
   wind-borne scatter, not aircraft. 77 alerts remain that this data can
   neither explain nor dismiss.
@@ -711,14 +713,26 @@ minutes after it lands.
 | Alerts in flight windows / control hours; expected in flight windows by exposure | 3 / 1; 2.5 | 3 / 0; 2.2 |
 | p, flight window against control hour | 0.54 | 0.40 |
 | Alerts raised while a flight was up; of those at its path | 366; 6 (1.64%) | 199; 4 (2.01%) |
-| Same with every alert moved 1 to 28 days either way | 2,340; 34 (1.45%) | 482; 4 (0.83%) |
-| Expected at the path by chance; p | 5.3; 0.44 | 1.7; 0.085 |
+| Same with every alert moved 1 to 28 local days either way | 2,412; 39 (1.62%) | 493; 2 (0.41%) |
+| Expected at the path by chance; p | 5.9; 0.54 | 0.8; 0.009 |
 
-Six alerts fall on logged flights where chance predicts five. A recount from
-the raw files alone, sharing no code with the package, gives the same 6 of
-366 and 34 of 2,340, and the answer does not depend on the 750 m radius:
-2 against 1.4 expected at 375 m, 20 against 16.7 at 1,500 m, 58 against 59.6
-at 3,000 m.
+Six alerts fall on logged flights where chance predicts six. Alerts are moved
+to the same local clock time on other days, so a move across a
+daylight-saving change does not shift them an hour. The first run moved
+them by whole 24-hour periods and gave 2,340; 34 (p 0.44) and 482; 4
+(p 0.085); only these two rows changed.
+
+- **The held-out p of 0.009 is fragile.** Its chance rate is 2 moved alerts
+  in 493. With 3 it would be p 0.034, and with 4 (the first run's count)
+  p 0.080. The 4 held-out alerts at their flights' paths are 4 of
+  the 6 above, which over all flights sit at chance. Read it as one of
+  several comparisons in this section, not as alerts following flights.
+- A recount from the raw files alone, sharing no code with the package,
+  gives the same 6 of 366. Its other-days figure, 34 of 2,340, used the
+  first run's 24-hour moves. With those moves the answer does not depend on
+  the 750 m radius: 2 against 1.4 expected at 375 m, 20 against 16.7 at
+  1,500 m, 58 against 59.6 at 3,000 m. That recount was not repeated with
+  local-day moves.
 
 The replay table above this section counts flights, not alerts. At the new
 ceiling it shows 9 flight-radar pairs with an alert while airborne or just
@@ -1365,6 +1379,9 @@ A survey of everything that covers New Orleans and is free or cheap:
 - `results/ceiling_400ft/`: the same two outputs for the 400 ft ceiling.
 - `results/one_radar/KHDC/`, `results/one_radar/TMSY/`: model, replay and the
   same two outputs with one radar run alone (`--radars`).
+- The `unlogged.json` files in those two folders were not rerun: their
+  other-days test (`versus_other_days`) moves alerts by 24-hour periods, as
+  the first run of the main one did.
 
 - `results/flights.csv`: one row per sampled flight, with geometry, expected
   dBZ, sweep counts, hit counts and rates per radar and period.
