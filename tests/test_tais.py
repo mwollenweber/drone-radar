@@ -195,16 +195,51 @@ def test_sink_starts_a_new_file_each_hour(tmp_path):
     sink.handle(RECEIVED + 3600, message(QUIET_TRACK), "")
     sink.close()
     names = sorted(path.name for path in tmp_path.glob("tais-*.jsonl.gz"))
-    assert names == ["tais-20261204T03.jsonl.gz", "tais-20261204T04.jsonl.gz"]
+    assert [name[: len("tais-20261204T03")] for name in names] == [
+        "tais-20261204T03",
+        "tais-20261204T04",
+    ]
     assert len(list(tais.read_rows(tmp_path))) == 2
 
 
-def test_sink_appends_to_the_hours_file_after_a_restart(tmp_path):
-    for _ in range(2):
-        sink = tais.Sink(tmp_path)
-        sink.handle(RECEIVED, message(AIRLINER), "")
-        sink.close()
-    assert len(list(tais.read_rows(tmp_path))) == 2
+def test_sink_keeps_the_rows_of_a_restart_after_a_run_that_was_killed(tmp_path):
+    killed = tais.Sink(tmp_path)
+    for _ in range(200):
+        killed.handle(RECEIVED, message(AIRLINER), "")
+    killed.close()
+    (cut,) = tmp_path.glob("tais-*.jsonl.gz")
+    cut.write_bytes(cut.read_bytes()[:-20])
+    restarted = tais.Sink(tmp_path)
+    restarted.handle(RECEIVED, message(QUIET_TRACK), "")
+    restarted.close()
+    assert len(list(tmp_path.glob("tais-*.jsonl.gz"))) == 2
+    rows = list(tais.read_rows(tmp_path))
+    assert any(not row["coop"] for row in rows)
+
+
+def test_sink_only_counts_what_arrives_after_it_is_closed(tmp_path):
+    sink = tais.Sink(tmp_path)
+    sink.close()
+    sink.handle(RECEIVED, message(), "")
+    assert not list(tmp_path.glob("tais-*.jsonl.gz"))
+    counts = sink.status()["counts"]
+    assert counts["after_close"] == 1
+    assert "messages" not in counts
+
+
+def test_coverage_counts_the_facility_even_when_it_is_not_among_the_busiest(tmp_path):
+    sink = tais.Sink(tmp_path)
+    for number in range(70):
+        for _ in range(2):
+            sink.handle(RECEIVED, message(facility=f"F{number:02d}"), "")
+    sink.handle(RECEIVED, message(), "")
+    assert "MSY" not in sink.status()["track_messages_by_facility"]
+    sink.write_status()
+    _, line = tais._progress(sink)  # pylint: disable=protected-access
+    sink.close()
+    beat = json.loads((tmp_path / tais.COVERAGE_FILE).read_text().splitlines()[-1])
+    assert beat["facility_messages"] == 1
+    assert "Nothing from" not in line
 
 
 def test_write_status_replaces_the_progress_file_and_adds_a_coverage_line(tmp_path):
@@ -372,6 +407,88 @@ def test_record_writes_what_the_connection_delivers_and_then_disconnects(tmp_pat
     status = json.loads((arguments.out / tais.STATUS_FILE).read_text())
     assert status["counts"]["messages"] == 2
     assert status["track_messages_by_facility"] == {"MSY": 1, "I90": 1}
+
+
+def test_record_stops_with_an_error_when_the_recording_cannot_be_written(tmp_path, monkeypatch):
+    end = FakeEnd()
+
+    def connect(_settings, deliver):
+        deliver(RECEIVED, message(), "")
+        return end, end
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.Sink, "_write", full)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_STATUS_S", 0.05)
+    assert tais.record(_arguments(tmp_path, hours=1.0)) == 1
+    assert end.closed == ["receiver", "service"]
+
+
+def test_record_still_returns_one_when_closing_the_full_disk_fails_too(tmp_path, monkeypatch):
+    end = FakeEnd()
+
+    def connect(_settings, deliver):
+        deliver(RECEIVED, message(), "")
+        return end, end
+
+    def full(*_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.Sink, "_write", full)
+    monkeypatch.setattr(tais.Sink, "close", full)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_STATUS_S", 0.05)
+    arguments = _arguments(tmp_path, hours=1.0)
+    assert tais.record(arguments) == 1
+    status = json.loads((arguments.out / tais.STATUS_FILE).read_text())
+    assert status["counts"]["messages"] == 1
+
+
+def test_drain_traces_only_the_first_few_failures(tmp_path, monkeypatch, caplog):
+    def broken(*_):
+        raise TypeError("unexpected layout")
+
+    monkeypatch.setattr(tais.Sink, "handle", broken)
+    sink = tais.Sink(tmp_path)
+    inbox = tais.queue.Queue()
+    for _ in range(tais._TRACED_FAILURES + 5):  # pylint: disable=protected-access
+        inbox.put((RECEIVED, message(), ""))
+    stop, failed = threading.Event(), threading.Event()
+    stop.set()
+    tais._drain(inbox, sink, stop, failed)  # pylint: disable=protected-access
+    traced = [entry for entry in caplog.records if entry.exc_info]
+    assert len(traced) == tais._TRACED_FAILURES  # pylint: disable=protected-access
+    assert sink.status()["counts"]["failed"] == tais._TRACED_FAILURES + 5  # pylint: disable=protected-access
+    _, line = tais._progress(sink)  # pylint: disable=protected-access
+    assert f"failed {tais._TRACED_FAILURES + 5}" in line  # pylint: disable=protected-access
+
+
+def test_drain_skips_a_message_it_cannot_handle_and_goes_on(tmp_path, monkeypatch):
+    sink = tais.Sink(tmp_path)
+    real = tais.Sink.handle
+    calls = []
+
+    def handle(self, received, payload, topic=""):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected")
+        real(self, received, payload, topic)
+
+    monkeypatch.setattr(tais.Sink, "handle", handle)
+    inbox = tais.queue.Queue()
+    for _ in range(2):
+        inbox.put((RECEIVED, message(), ""))
+    stop, failed = threading.Event(), threading.Event()
+    stop.set()
+    tais._drain(inbox, sink, stop, failed)  # pylint: disable=protected-access
+    sink.close()
+    assert not failed.is_set()
+    assert sink.status()["counts"]["failed"] == 1
+    assert sink.status()["counts"]["messages"] == 1
 
 
 def test_record_stops_at_the_data_limit(tmp_path, monkeypatch):

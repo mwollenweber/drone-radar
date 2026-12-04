@@ -42,6 +42,7 @@ import json
 import logging
 import math
 import statistics
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -232,13 +233,17 @@ class Flight:
     paths: list[Path2D] = field(default_factory=list)
 
 
+class LayerError(Exception):
+    """The flight layer answered a query with an error."""
+
+
 def get_json(url: str, params: dict[str, Any]) -> dict[str, Any]:
     """Fetch one JSON document from the flight layer."""
     query = urllib.parse.urlencode({**params, "f": "json"})
     with urllib.request.urlopen(f"{url}?{query}", timeout=_TIMEOUT_S) as response:  # noqa: S310
         body = json.load(response)
     if "error" in body:
-        raise RuntimeError(f"flight layer error: {body['error']}")
+        raise LayerError(f"flight layer error: {body['error']}")
     return body
 
 
@@ -424,23 +429,36 @@ def periods(
     )
 
 
-def _near(rows: list[Row], times: list[float], spans: list[Span], paths: list[Path2D]) -> int:
-    """Count rows inside the spans that lie within the match radius of the paths."""
+def _near(rows: list[Row], times: list[float], spans: list[Span], paths: list[Path2D]) -> set[int]:
+    """Positions in ``rows`` of the rows in the spans and within the match radius of the paths."""
     lats = [lat for part in paths for lat, _ in part]
     lons = [lon for part in paths for _, lon in part]
     if not lats:
-        return 0
+        return set()
     pad_lat = math.degrees(config.BACKTEST_MATCH_M / _EARTH_M)
     pad_lon = pad_lat / math.cos(math.radians(max(map(abs, lats))))
     box = (min(lats) - pad_lat, min(lons) - pad_lon, max(lats) + pad_lat, max(lons) + pad_lon)
-    count = 0
+    found = set()
     for low, high in spans:
-        for row in rows[bisect.bisect_left(times, low) : bisect.bisect_right(times, high)]:
+        for index in range(bisect.bisect_left(times, low), bisect.bisect_right(times, high)):
+            row = rows[index]
             if not tais.in_box(row["lat"], row["lon"], box):
                 continue
-            reach = min(distance_m(row["lat"], row["lon"], part) for part in paths)
-            count += reach <= config.BACKTEST_MATCH_M
-    return count
+            if min(distance_m(row["lat"], row["lon"], part) for part in paths) <= (
+                config.BACKTEST_MATCH_M
+            ):
+                found.add(index)
+    return found
+
+
+def _minutes(spans: Iterable[Span]) -> float:
+    """Length of the union of some spans, in minutes, counting overlaps once."""
+    total, reach = 0.0, -math.inf
+    for start, end in sorted(spans):
+        if end > reach:
+            total += end - max(start, reach)
+            reach = end
+    return total / 60.0
 
 
 def _rate(item: dict[str, Any], when: str) -> float:
@@ -464,7 +482,9 @@ def match(
 
     Returns:
         Per flight and pooled: minutes airborne and in the control hour, the
-        records at the path in each, and the rate per minute. A flight "has
+        records at the path in each, and the rate per minute. The pooled
+        figures count a minute or a record that two overlapping flights share
+        once. A flight "has
         more" when its airborne rate exceeds its control rate, "fewer" when
         it is below; the two would be about equal in number if the records
         had nothing to do with the flights.
@@ -474,24 +494,37 @@ def match(
     )
     times = [row["t"] for row in quiet]
     table = []
+    # What each flight matched, so that the pooled figures count a record or a minute shared
+    # by two flights that overlap only once.
+    shared: list[tuple[list[Span], list[Span], set[int], set[int]]] = []
     for flight in flights:
         rest = [span for span in others if span != (flight.takeoff, flight.landing)]
         during, control = periods(flight, rest, covered)
         paths = [thin(part) for part in flight.paths if part]
+        near_during = _near(quiet, times, during, paths)
+        near_control = _near(quiet, times, control, paths)
         table.append(
             {
                 "flight_id": flight.flight_id,
                 "takeoff_utc": iso(flight.takeoff),
-                "minutes_during": round(sum(end - start for start, end in during) / 60.0, 2),
-                "minutes_control": round(sum(end - start for start, end in control) / 60.0, 2),
-                "records_during": _near(quiet, times, during, paths),
-                "records_control": _near(quiet, times, control, paths),
+                "minutes_during": round(_minutes(during), 2),
+                "minutes_control": round(_minutes(control), 2),
+                "records_during": len(near_during),
+                "records_control": len(near_control),
             }
         )
-    usable = [item for item in table if item["minutes_during"] > 0 and item["minutes_control"] > 0]
+        shared.append((during, control, near_during, near_control))
+    chosen = [
+        index
+        for index, item in enumerate(table)
+        if item["minutes_during"] > 0 and item["minutes_control"] > 0
+    ]
+    usable = [table[index] for index in chosen]
     pooled = {
-        key: round(sum(item[key] for item in usable), 2)
-        for key in ("minutes_during", "minutes_control", "records_during", "records_control")
+        "minutes_during": round(_minutes(span for i in chosen for span in shared[i][0]), 2),
+        "minutes_control": round(_minutes(span for i in chosen for span in shared[i][1]), 2),
+        "records_during": len(set().union(*(shared[i][2] for i in chosen))),
+        "records_control": len(set().union(*(shared[i][3] for i in chosen))),
     }
     return {
         "records_with_no_transponder": len(quiet),
@@ -626,10 +659,13 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger().addHandler(keep)
     try:
         return int(arguments.run(arguments))
+    # First, because it is itself an OSError: a broker that never answered is worth trying again.
     except tais.UnreachableError as exc:
         print(f"swim: {exc}", file=sys.stderr)
         return 3
-    except (ValueError, FileNotFoundError, ConnectionError) as exc:
+    # OSError covers a missing file, a refused connection and the flight layer's network and
+    # HTTP errors; CalledProcessError is openssl failing while the certificates are built.
+    except (ValueError, OSError, LayerError, subprocess.CalledProcessError) as exc:
         print(f"swim: {exc}", file=sys.stderr)
         return 2
     finally:

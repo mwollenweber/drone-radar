@@ -58,6 +58,7 @@ LABELS = (
 
 _MAX_KINDS = 200
 _RETRY_MS = 5000
+_TRACED_FAILURES = 10
 _REFUSED = ("AuthenticationError", "AuthorizationError")
 _REFUSED_HINT = (
     "the broker refused the sign-in. SCDS_USERNAME and SCDS_PASSWORD must be the subscription's "
@@ -246,7 +247,7 @@ def in_box(lat: float, lon: float, box: tuple[float, float, float, float]) -> bo
 # --- writing ---------------------------------------------------------------------
 
 
-class Sink:
+class Sink:  # pylint: disable=too-many-instance-attributes
     """Filter the messages and write the kept records to hourly files.
 
     A record is kept if it comes from the chosen facility and lies in the
@@ -286,7 +287,11 @@ class Sink:
         self._marker = facility.encode()
         self._samples: Counter[str] = Counter()
         self._file: IO[str] | None = None
+        self._closed = False
         self._hour = ""
+        # A later run never appends to this run's files: a run that was killed leaves its
+        # last file cut short, and a gzip stream that resumes after a cut cannot be read.
+        self._run = f"{int(self.started * 1000)}-{secrets.token_hex(2)}"
         self._flushed = 0.0
         self._lock = threading.Lock()
         (out / "samples").mkdir(parents=True, exist_ok=True)
@@ -300,6 +305,11 @@ class Sink:
             topic: Topic the message was published to, if known.
         """
         with self._lock:
+            if self._closed:
+                # The recorder gave up waiting for the backlog; a file opened now would never
+                # be closed, so the message is counted and not written.
+                self.counts["after_close"] += 1
+                return
             self.counts["messages"] += 1
             self.counts["bytes"] += len(payload)
             kind = root_name(payload)
@@ -308,7 +318,11 @@ class Sink:
             if kind != TRACK_MESSAGE:
                 self._sample(kind, payload, 2)
                 return
-            _bump(self.facilities, source_name(payload))
+            source = source_name(payload)
+            _bump(self.facilities, source)
+            if source == self.facility:
+                # Counted apart from the table by facility, which is folded and cut for display.
+                self.counts["facility_messages"] += 1
             if self._marker not in payload:
                 return
             message = parse_message(payload)
@@ -340,14 +354,14 @@ class Sink:
         return kind
 
     def _write(self, row: Row) -> None:
-        """Append a row to the file of the hour it arrived in."""
+        """Append a row to this run's file for the hour it arrived in."""
         hour = time.strftime("%Y%m%dT%H", time.gmtime(row["recv"]))
         if hour != self._hour or self._file is None:
             if self._file is not None:
                 self._file.close()
             # Stays open across calls; close() and the next hour's rotation close it.
             self._file = gzip.open(  # noqa: SIM115  pylint: disable=consider-using-with
-                self.out / f"tais-{hour}.jsonl.gz", "at", encoding="utf-8"
+                self.out / f"tais-{hour}-{self._run}.jsonl.gz", "at", encoding="utf-8"
             )
             self._hour = hour
         self._file.write(json.dumps(row, separators=(",", ":")) + "\n")
@@ -359,6 +373,12 @@ class Sink:
         self._samples[name] += 1
         safe = re.sub(r"[^\w-]", "_", name)[:60]
         (self.out / "samples" / f"{safe}-{self._samples[name]:02d}.xml").write_bytes(payload)
+
+    def fail(self) -> int:
+        """Count a message whose handling raised an error, and return how many have."""
+        with self._lock:
+            self.counts["failed"] += 1
+            return self.counts["failed"]
 
     def drop(self) -> None:
         """Count a message that arrived faster than it could be parsed."""
@@ -401,14 +421,15 @@ class Sink:
         scratch.replace(self.out / STATUS_FILE)
         beat = {
             "t": round(time.time(), 1),
-            "facility_messages": status["track_messages_by_facility"].get(self.facility, 0),
+            "facility_messages": status["counts"].get("facility_messages", 0),
         }
         with (self.out / COVERAGE_FILE).open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(beat) + "\n")
 
     def close(self) -> None:
-        """Close the open hourly file."""
+        """Close the open hourly file; messages handled after this are only counted."""
         with self._lock:
+            self._closed = True
             if self._file is not None:
                 self._file.close()
                 self._file = None
@@ -598,26 +619,50 @@ def connect(settings: Settings, deliver: Deliver) -> tuple[Any, Any]:
     return service, receiver
 
 
-def _drain(inbox: queue.Queue[tuple[float, bytes, str]], sink: Sink, stop: threading.Event) -> None:
-    """Parse and write queued messages until told to stop and the queue is empty."""
+def _drain(
+    inbox: queue.Queue[tuple[float, bytes, str]],
+    sink: Sink,
+    stop: threading.Event,
+    failed: threading.Event,
+) -> None:
+    """Parse and write queued messages until told to stop and the queue is empty.
+
+    A message that cannot be handled is logged, counted as ``failed`` and
+    skipped. A file that cannot be written (a full disk, a missing folder)
+    ends the run: ``failed`` and ``stop`` are set, so the recorder stops with
+    an error instead of dropping everything for the rest of its hours.
+    """
     while not (stop.is_set() and inbox.empty()):
         try:
-            sink.handle(*inbox.get(timeout=0.5))
+            item = inbox.get(timeout=0.5)
         except queue.Empty:
             continue
+        try:
+            sink.handle(*item)
+        except OSError:
+            log.exception("cannot write the recording; stopping")
+            failed.set()
+            stop.set()
+            return
+        except Exception:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            # The log sits beside the recording, so an error that every message hits is
+            # traced only the first few times; the failed count keeps the rest.
+            if sink.fail() <= _TRACED_FAILURES:
+                log.exception("could not handle a message; skipped")
 
 
 def _progress(sink: Sink) -> tuple[dict[str, int], str]:
     """Snapshot the sink's counts and describe them in one line."""
     status = sink.status()
     counts: Counter[str] = Counter(status["counts"])
-    ours = status["track_messages_by_facility"].get(sink.facility, 0)
+    ours = counts["facility_messages"]
     line = (
         f"{counts['messages']} messages ({counts['bytes'] / 1e9:.2f} GB), {ours} from "
         f"{sink.facility}; kept {sum(n for key, n in counts.items() if key.startswith('kept_'))} "
         f"records over the city, "
         f"{counts['kept_tracked_no_transponder'] + counts['kept_untracked_no_transponder']} "
-        f"with no transponder; lag {status['lag_seconds']} s; dropped {counts['dropped']}"
+        f"with no transponder; lag {status['lag_seconds']} s; dropped {counts['dropped']}; "
+        f"failed {counts['failed']}"
     )
     if counts["messages"] and not ours:
         seen = ", ".join(list(status["track_messages_by_facility"])[:12]) or "none"
@@ -675,11 +720,35 @@ def _connect_patiently(
                 raise ConnectionError("stopped before a connection was made") from exc
 
 
+def _shut_down(
+    closers: tuple[Callable[[], Any], ...],
+    worker: threading.Thread,
+    inbox: queue.Queue[tuple[float, bytes, str]],
+    sink: Sink,
+) -> None:
+    """Close the connection, give the writer 30 seconds to finish, and close the sink."""
+    for close in closers:
+        try:
+            close()
+        except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
+            log.warning("while disconnecting: %s", exc)
+    worker.join(timeout=30)
+    if worker.is_alive():
+        log.warning("gave up on %d messages still waiting to be written", inbox.qsize())
+    # After a full disk, closing the file fails again as it writes out what it still holds.
+    for finish in (sink.close, sink.write_status):
+        try:
+            finish()
+        except OSError as exc:
+            log.error("while closing the recording: %s", exc)
+
+
 def record(arguments: argparse.Namespace) -> int:
     """Record the facility's records over the city until stopped.
 
     Stops on Ctrl-C or a termination signal, after ``--hours``, after
-    ``--max-gb`` has been received, or if the broker ends the subscription.
+    ``--max-gb`` has been received, if the broker ends the subscription, or
+    if the recording cannot be written (then with exit code 1).
     A first connection that gets no answer is tried again for a while.
 
     Args:
@@ -696,6 +765,7 @@ def record(arguments: argparse.Namespace) -> int:
     sink = Sink(arguments.out)
     inbox: queue.Queue[tuple[float, bytes, str]] = queue.Queue(maxsize=config.SWIM_QUEUE_DEPTH)
     stop = threading.Event()
+    failed = threading.Event()
 
     def deliver(received: float, payload: bytes, topic: str) -> None:
         try:
@@ -712,7 +782,7 @@ def record(arguments: argparse.Namespace) -> int:
         signal.signal(name, halt)
     log.info("connecting to %s as %s, queue %s", settings.host, settings.username, settings.queue)
     service, receiver = _connect_patiently(settings, deliver, stop)
-    worker = threading.Thread(target=_drain, args=(inbox, sink, stop), daemon=True)
+    worker = threading.Thread(target=_drain, args=(inbox, sink, stop, failed), daemon=True)
     worker.start()
     log.info("connected; writing to %s", arguments.out)
     sink.write_status()
@@ -723,8 +793,11 @@ def record(arguments: argparse.Namespace) -> int:
             sink.write_status()
             counts, line = _progress(sink)
             log.info("%s", line)
-            if receiver.is_terminated():
-                log.error("the broker ended the subscription")
+            ended = "the recorder stopped writing" if not worker.is_alive() else None
+            if ended is None and receiver.is_terminated():
+                ended = "the broker ended the subscription"
+            if ended is not None:
+                log.error("%s", ended)
                 code = 1
                 break
             if time.time() >= deadline or counts["bytes"] >= arguments.max_gb * 1e9:
@@ -732,14 +805,8 @@ def record(arguments: argparse.Namespace) -> int:
                 break
     finally:
         stop.set()
-        for close in (receiver.terminate, service.disconnect):
-            try:
-                close()
-            except Exception as exc:  # noqa: BLE001  pylint: disable=broad-exception-caught
-                log.warning("while disconnecting: %s", exc)
-        worker.join(timeout=30)
-        sink.close()
-        sink.write_status()
+        _shut_down((receiver.terminate, service.disconnect), worker, inbox, sink)
+    code = 1 if failed.is_set() else code
     print(f"swim: wrote {arguments.out}")
     return code
 
