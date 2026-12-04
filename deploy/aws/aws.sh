@@ -330,6 +330,9 @@ REMOTE
     echo "aws.sh: this computer's file has" \
       "$(grep -c '^SCDS_' "$work/swim-trial/scds.env" 2>/dev/null || true) settings;" \
       "the two numbers should match"
+    # The alert service was handed a copy of the old key when it started, and that key is
+    # gone now. Restart it, if it is running, so it picks up the new one.
+    remote sudo systemctl try-restart alert-notify.service </dev/null
     ;;
   alerts-to)
     who=$name-server

@@ -256,7 +256,7 @@ checkout's `results/`, review, commit.
 | `aws.sh allow-me` | Opens SSH to the network you are on now |
 | `aws.sh push` then `aws.sh stop` and `start` | Puts new code into use |
 | `aws.sh secret` then `aws.sh stop recorder` and `start recorder` | Puts a changed password into use |
-| `aws.sh server-key` | Replaces the server's key; the old one stops working |
+| `aws.sh server-key` | Replaces the server's key; the old one stops working, and the alert service restarts to use the new one |
 | `aws.sh alerts-test` | Sends a test email from the server |
 | `aws.sh stop alerts` or `start alerts` | Stops or restarts the emails; the monitor carries on either way |
 | `aws.sh os-update` | Installs system updates and restarts the server |

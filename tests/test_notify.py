@@ -103,6 +103,18 @@ def test_collect_finds_the_monitors_own_withdrawal():
     assert [alert.text for alert in found] == [text]
 
 
+def hover_text():
+    """A hover-channel alert, headed the way the monitor's hover channel heads it."""
+    flight = alert_text().split("\n")
+    return "\n".join([flight[0].replace("DRONE FLIGHT", "HOVERING DRONE"), *flight[1:]])
+
+
+def test_collect_finds_a_hover_alert():
+    text = hover_text()
+    found, _ = notify.collect(entries(LOG_LINE, text, LOG_LINE), START + 60.0)
+    assert [alert.text for alert in found] == [text]
+
+
 def test_collect_separates_blocks_that_follow_each_other():
     first, second = alert_text(), withdrawal_text()
     found, _ = notify.collect(entries(first, second, LOG_LINE), START + 60.0)
@@ -140,6 +152,9 @@ def test_subject_gives_local_time_radar_and_the_launch_site_flag():
     )
     assert notify.subject(alert_text(lat=LAT + 0.2)) == "Suspected drone flight 2:49 PM, TMSY"
     assert notify.subject(withdrawal_text()) == "Withdrawn: suspected drone flight 2:49 PM, KHDC"
+    assert notify.subject(hover_text()) == (
+        "Suspected hovering drone 2:49 PM, TMSY, near a known NOPD launch site"
+    )
 
 
 def test_subject_is_always_something_sns_accepts():

@@ -8,9 +8,10 @@ It does not touch the monitor. Under systemd the monitor's output goes to the
 journal, so this program reads the journal, finds the alert blocks in it, and
 publishes each one. An alert block is what :func:`droneradar.monitor.format_alert`
 and :func:`droneradar.monitor.format_withdrawal` return: a line beginning
-``=== SUSPECTED DRONE FLIGHT`` or ``=== WITHDRAWN: SUSPECTED DRONE FLIGHT``,
-then lines of the form ``Label:   text``. Withdrawals are sent too, so that an
-alert the monitor has taken back is not left standing in the reader's inbox.
+``=== SUSPECTED DRONE FLIGHT``, ``=== SUSPECTED HOVERING DRONE`` or
+``=== WITHDRAWN: SUSPECTED DRONE FLIGHT``, then lines of the form
+``Label:   text``. Withdrawals are sent too, so that an alert the monitor has
+taken back is not left standing in the reader's inbox.
 
 Three things keep an alert from being lost or sent twice:
 
@@ -63,7 +64,11 @@ SUBJECT_MAX = 100
 # whatever followed it.
 BLOCK_MAX_LINES = 20
 
-HEADER = re.compile(r"^=== (?P<withdrawn>WITHDRAWN: )?SUSPECTED DRONE FLIGHT (?P<stamp>\S+) ===$")
+# The hover channel's alerts say HOVERING DRONE; a withdrawal names either kind as a flight.
+HEADER = re.compile(
+    r"^=== (?P<withdrawn>WITHDRAWN: )?SUSPECTED (?P<what>DRONE FLIGHT|HOVERING DRONE) "
+    r"(?P<stamp>\S+) ===$"
+)
 _FIELD = re.compile(r"^[A-Z][A-Za-z ]{1,12}:\s+\S")
 _RADAR = re.compile(r"^Radar:\s+(?P<site>[A-Z0-9]{4})\b", re.MULTILINE)
 _LOCATION = re.compile(r"^Location:\s+(?P<lat>-?\d+\.\d+), (?P<lon>-?\d+\.\d+)", re.MULTILINE)
@@ -221,7 +226,8 @@ def subject(text: str) -> str:
     if not found:
         return "drone-radar alert"
     moment = local_time(found["stamp"])
-    kind = "Withdrawn: suspected drone flight" if found["withdrawn"] else "Suspected drone flight"
+    kind = f"suspected {found['what'].lower()}"
+    kind = f"Withdrawn: {kind}" if found["withdrawn"] else kind.capitalize()
     parts = [f"{kind} {clock(moment) if moment else found['stamp']}"]
     radar = _RADAR.search(text)
     if radar:
