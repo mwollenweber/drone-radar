@@ -53,13 +53,13 @@ def test_path_mask_marks_gates_under_the_path():
     mask = tracking.CityMask([SQUARE])
     sector = grids.build_sector(config.TMSY, mask, 0.3)
     path = (np.array([29.95, 29.95]), np.array([-90.06, -90.05]))
-    marked = model.path_mask(sector, config.TMSY, 0.3, path)
+    marked = grids.path_mask(sector, config.TMSY, 0.3, path)
     assert marked.any()
     lat, lon = sector.lat[marked], sector.lon[marked]
     assert abs(lat.mean() - 29.95) < 0.01
     assert abs(lon.mean() - (-90.055)) < 0.01
     far = (np.array([31.0, 31.0]), np.array([-91.0, -91.01]))
-    assert not model.path_mask(sector, config.TMSY, 0.3, far).any()
+    assert not grids.path_mask(sector, config.TMSY, 0.3, far).any()
 
 
 def test_gate_features_measure_change_from_baseline():
@@ -633,3 +633,87 @@ def test_score_thresholds_survive_a_sample_with_no_usable_gates(monkeypatch):
     data = SimpleNamespace(flights=flights_, boundary=[], sites=None, wet_starts=None)
     fitted = model.Logistic(np.zeros(6), np.ones(6), np.zeros(6), 0.0)
     assert model.score_thresholds("TMSY", Path("."), [], data, fitted) == [0.5]
+
+
+def test_flight_gates_pairs_a_sweep_with_each_flight_it_can_score(monkeypatch):
+    shape = (2, 3)
+    under = {
+        "a": np.array([[True, True, False], [False, False, False]]),
+        "b": np.zeros(shape, bool),
+    }
+
+    class Cache:  # pylint: disable=too-few-public-methods
+        """One tilt, with the middle column outside the envelope."""
+
+        def __init__(self, *_args):
+            pass
+
+        def get(self, tilt, _shape):
+            eligible = np.array([[True, False, True]] * 2)
+            return (SimpleNamespace(lat=np.zeros(shape)), eligible) if tilt == 0.3 else None
+
+    monkeypatch.setattr(grids, "SectorCache", Cache)
+    monkeypatch.setattr(grids, "path_mask", lambda _sector, _site, _tilt, path: under[path])
+    data = _dataset()
+    data.paths = {"a": "a", "b": "b"}
+    sweeps = [
+        (_grid(50, shape=shape), "before a"),
+        (_grid(70, shape=shape), "during a"),
+        (_grid(70, tilt=1.0, shape=shape), "a tilt with no sector"),
+        (_grid(155, shape=shape), "during b, whose path misses every eligible gate"),
+        (_grid(400, shape=shape), "long after both"),
+    ]
+    found = list(grids.flight_gates("TMSY", data, sweeps))
+    assert [(flight.flight_id, period, item[1]) for flight, period, _, item in found] == [
+        ("a", "control", "before a"),
+        ("a", "during", "during a"),
+    ]
+    assert found[0][2].tolist() == [[True, False, False], [False, False, False]]
+
+
+def test_bag_table_indexes_the_rows_it_was_given():
+    table = model.BagTable(2)
+    assert table.result()[0].empty and table.result()[1].shape == (0, 2)
+    flight = SimpleNamespace(flight_id="a", train=1)
+    table.add(flight, "during", 60.0, np.ones((3, 2)), True)
+    table.add(flight, "control", 120.0, np.empty((0, 2)), False)
+    table.add(flight, "control", 180.0, np.zeros((1, 2)), False)
+    bags, rows = table.result()
+    assert bags[["row_start", "row_end"]].to_numpy().tolist() == [[0, 3], [3, 3], [3, 4]]
+    assert bags["train"].tolist() == [True, True, True]
+    assert bags["strict_hit"].tolist() == [True, False, False]
+    assert rows.shape == (4, 2) and rows[:3].all() and not rows[3].any()
+
+
+def test_iter_sweeps_reads_another_kind_of_sweep_when_given_its_source(tmp_path):
+    names = ["TMSY20261203_000000_V08", "TMSY20261203_001000_V08", "TMSY20261203_002000_V08"]
+    for name in names[:2]:
+        (tmp_path / "TMSY").mkdir(exist_ok=True)
+        (tmp_path / "TMSY" / f"{name}.npz").touch()
+
+    class Stream:  # pylint: disable=too-few-public-methods
+        """Returns nothing for the first sweep, then the sweep's own time."""
+
+        baseline = "kept"
+
+        def __init__(self):
+            self.seen = 0
+
+        def push(self, grid):
+            self.seen += 1
+            return None if self.seen == 1 else (grid.time, grid.time + 1.0)
+
+    def load(path):
+        start = 600.0 * names.index(path.name.removesuffix(".npz"))
+        return [SimpleNamespace(time=start), SimpleNamespace(time=start + 60.0)]
+
+    stream = Stream()
+    wet = np.array([30.0 - config.PRECIP_HOLD_MIN * 60.0])
+    found = list(model.iter_sweeps(tmp_path, "TMSY", names, wet, (load, stream)))
+    # The sweep at 0 s is within the hold of the wet volume and never reaches
+    # the stream; the one at 60 s is the stream's first; the third file is missing.
+    assert stream.seen == 3
+    assert [(grid.time, a, b, base) for grid, a, b, base in found] == [
+        (600.0, 600.0, 601.0, "kept"),
+        (660.0, 660.0, 661.0, "kept"),
+    ]

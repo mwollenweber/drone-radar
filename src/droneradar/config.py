@@ -307,6 +307,25 @@ BLADE_TO_BODY_DB = (-10.0, -20.0, -30.0)
 # published pulse interval, 600 microseconds, at the nominal wavelength.
 NYQUIST_M_S = {"KHDC": 27.4, "TMSY": 22.2}
 
+# --- slow and hovering drones (droneradar.slow) --------------------------------
+# Chosen on 2026-12-03 before the slow-echo test was first run. An echo counts
+# as raised when it is this far above its gate's median over the past hour
+# (the same margin as POINT_NEIGHBOUR_DB), and as new when its gate held a
+# velocity on at most a quarter of the past hour's sweeps.
+RAISED_ECHO_DB = 6.0
+NEW_ECHO_SHARE = 0.75
+SLOW_INJECT_DBZ = (-10.0, 0.0, 5.0, 10.0)
+
+# --- surveillance cuts (droneradar.polar) ---------------------------------------
+# Radars whose low tilts carry dual-polarisation surveillance sweeps.
+DUAL_POL_RADARS = ("KHDC",)
+# The wrong-place control: how many times every flight is given a path from
+# elsewhere, how far away that path must be, and the resamples of its test.
+# Added on 2026-12-03 after the first surveillance-sweep counts were seen.
+ELSEWHERE_DRAWS = 30
+ELSEWHERE_MIN_M = 2000.0
+ELSEWHERE_RESAMPLES = 20_000
+
 # --- Paths ---------------------------------------------------------------------
 DEFAULT_DATA_DIR = Path("data")
 DEFAULT_RESULTS_DIR = Path("results")

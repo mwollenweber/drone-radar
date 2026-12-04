@@ -563,6 +563,10 @@ Added 2026-12-03. Runs: model 2026-12-03T17:57:59Z, replay
 are now from these runs. The 400 ft figures in the section above are left as
 written and repeated here wherever the two are compared.
 
+Three things this section left untried (slow and hovering drones, KHDC's
+dual-polarisation data, raw pulse data) are taken up in
+[Slow drones, surveillance sweeps and other radar sources](#slow-drones-surveillance-sweeps-and-other-radar-sources).
+
 This section changes two assumptions and asks two further questions.
 
 1. **Ceiling.** Drones may fly 400 ft above a building, so the ceiling is
@@ -928,7 +932,8 @@ are taken away.
   launched in calmer air**, not because of anything the drone does.
 - **A hovering drone is the case most likely to be hidden.** Its body has no
   radial speed and is filtered with the ground clutter, so only blade power
-  would survive, and at S-band that may be nothing.
+  would survive, and at S-band that may be nothing. Tested since: echo
+  slower than 1 m/s shows nothing either (next section).
 
 ### Not verified
 
@@ -945,7 +950,8 @@ are taken away.
 - TMSY's largest unambiguous velocity. Its files report none; 22.2 m/s is
   its shortest published pulse interval at the nominal wavelength.
 - Dual polarisation. KHDC's differential reflectivity and correlation
-  coefficient are not in the scan cache and were not tested.
+  coefficient are not in the scan cache and were not tested in this
+  section. They are tested in the next one and add nothing.
 - The rain-flag tally under "KHDC keeps TMSY honest" and the recount from
   raw files. Both were one-off scripts, not pipeline steps. The one-radar
   runs are in `results/one_radar/`.
@@ -989,6 +995,331 @@ are taken away.
 - Radar Operations Center, Level I data:
   <https://www.roc.noaa.gov/level-one-data-types.php>
 
+## Slow drones, surveillance sweeps and other radar sources
+
+Added 2026-12-03 local time. Runs (UTC): slow 2026-12-04T04:08:55Z, polar
+2026-12-04T04:27:47Z. Both use the 1,097 ft ceiling and the same flights,
+paths and control periods as the section above.
+
+The section above left three things untried: drones that barely move along
+the beam, the half of KHDC's data the detector never read, and raw pulse
+data. This section tries the first two, finds out what can be had of the
+third, and surveys every other radar source that is free or cheap.
+
+**Answers.**
+
+- **Slow and hovering drones do not show.** With the speed floor removed,
+  neither radar separates flights from the hour around them (held-out AUC
+  0.499 on KHDC, 0.483 on TMSY for echo slower than 1 m/s).
+- **KHDC's clean reflectivity and its dual-polarisation data add nothing**
+  (held-out AUC 0.500 with either).
+- **One thing in KHDC's files does move with the flights, weakly: the record
+  of where the radar's point-target filter fired.** It newly fires under a
+  flight path on 9.7% of airborne sweeps against 5.7% of control sweeps, and
+  the rise is at the flight's own path, not at other paths at the same time.
+  It is the first measure in this project to pass a control of that kind. It
+  is not established: the result is borderline (p 0.05), it was found by
+  splitting a planned test after seeing it, and it is far too weak to detect
+  a single flight. See [The point-target filter](#the-point-target-filter).
+- **The radars are sensitive enough. Their own software removes the drone.**
+  A drone-sized target in the beam should read about +13 dBZ on KHDC and
+  +18 dBZ on TMSY, strong enough for the synthetic-target tests to find it
+  on most sweeps. Both radars
+  replace isolated strong point echoes with their neighbours before the data
+  is published. KHDC's files say where that was done. TMSY's do not.
+- **Raw pulse data exists but is not public.** KHDC's status messages say it
+  was recording pulse data locally all year. The recorder overwrites itself
+  and only cases the Radar Operations Center picks are archived.
+- **No other free radar feed is shown to carry a drone this small.** The one
+  worth a request is the FAA's own airport radar, whose recordings are kept
+  for 45 days and can be asked for under FOIA.
+
+### Slow and hovering drones
+
+The detector scores only echo with a radial speed of at least 1 m/s. A
+hovering drone has none, and a drone flying across the beam has little
+whatever its ground speed. `drone-radar slow` repeats the path-level test in
+two other bands: `slow`, below 1 m/s (as stored, 0 and 0.5 m/s), and `any`,
+from 0 to 20 m/s. Echo slower than 1 m/s is about 15% of the echo gates under
+a path on KHDC and 11% on TMSY.
+
+Three counts are compared per sweep: any echo in the band; an echo at least
+6 dB above its gate's median over the past hour (raised); and an echo in a
+gate that held a velocity on at most a quarter of the past hour's sweeps
+(new). The gate model is then fitted on the training days and tested on the
+held-out days, as in the main test.
+
+| Slower than 1 m/s | KHDC | TMSY |
+|---|---|---|
+| Any echo, airborne / control sweeps | 22.9% (503 of 2,193) / 25.1% (1,858 of 7,416) | 48.6% (876 of 1,803) / 50.2% (2,477 of 4,931) |
+| Ratio (95% interval) | 0.92 (0.82 to 1.02) | 0.97 (0.88 to 1.06) |
+| Raised echo, ratio | 0.83 (0.69 to 0.98) | 0.96 (0.80 to 1.16) |
+| New echo, ratio | 0.80 (0.65 to 0.96) | 1.14 (0.68 to 1.81) |
+| Held-out AUC (95% interval) | 0.499 (0.479 to 0.518) | 0.483 (0.454 to 0.514) |
+| Held-out model hit rate, airborne / control | 3.0% / 4.1%, ratio 0.75 (0.45 to 1.22) | 6.8% / 6.3%, ratio 1.07 (0.73 to 1.51) |
+| Held-out AUC with a synthetic slow target of -10 / 0 / 5 / 10 dBZ | 0.82 / 0.88 / 0.93 / 0.97 | 0.62 / 0.86 / 0.95 / 0.99 |
+
+| 0 to 20 m/s | KHDC | TMSY |
+|---|---|---|
+| Held-out AUC (95% interval) | 0.524 (0.496 to 0.548) | 0.530 (0.499 to 0.560) |
+| Held-out model hit rate, ratio | 1.31 (0.95 to 1.75) | 1.10 (0.78 to 1.47) |
+| The detector's own band, for comparison | AUC 0.519, ratio 1.36 | AUC 0.530, ratio 1.27 |
+
+- No count is higher while a drone is airborne on either radar. On KHDC,
+  raised and new slow echoes are rarer during flights, the same direction as
+  the wide echo in the blade test.
+- Removing the speed floor does not help the model.
+- The synthetic targets show the test is not blind: a slow target of 0 dBZ
+  would have been found on both radars had it reached the files. The
+  targets are added after the radar's own filters, so this says what the
+  test could see, not what survives those filters.
+
+A first run of this step counted echoes at exactly 1.0 m/s in the slow band,
+because the limit was compared at 32-bit precision. That run gave one
+nominally significant count on TMSY (any slow echo, per-flight difference
++3.2 points, p 0.011). With the band corrected it is +1.6 points, p 0.16. A
+unit test now pins the band.
+
+### KHDC's surveillance sweeps
+
+A WSR-88D scans each low tilt twice. The detector reads the second pass,
+which carries velocity. The first pass, the surveillance cut, carries
+reflectivity that is free of range folding, the dual-polarisation moments,
+and a field the detector never had: the clutter filter power removed (CFP).
+`drone-radar polar` reads the surveillance cuts of the two lowest tilts from
+the raw volumes (5,209 volumes, 15,165 sweeps, none unreadable) onto the same
+sector grids, and repeats the path-level test on 576 flights.
+
+CFP records what the radar's filters did to each gate. The interface
+document defines its codes: 0, no filter; 1, the point-clutter filter
+replaced the gate; 2, only the polarisation moments were filtered; 8 and up,
+the power in dB that the ground-clutter filter removed. Py-ART masks codes 0
+and 1 together, so the reader here keeps the stored value.
+
+Three nested models were fitted and tested on held-out days:
+
+| Features | Held-out AUC (95% interval) | Hit rate ratio (95% interval) |
+|---|---|---|
+| Reflectivity: strength, rise over the gate's median, newness, neighbours | 0.500 (0.473 to 0.525) | 1.04 (0.74 to 1.41) |
+| Plus differential reflectivity and correlation coefficient | 0.500 (0.472 to 0.527) | 1.08 (0.76 to 1.47) |
+| Plus the clutter-filter record | 0.512 (0.486 to 0.538) | 1.07 (0.72 to 1.54) |
+
+- Reflectivity without range folding does no better than the Doppler cut
+  (0.519).
+- The polarisation moments add nothing. Echo under a path has a mean
+  correlation coefficient of 0.70 while airborne and 0.67 in the control
+  hour, and a mean differential reflectivity of 2.0 and 1.8 dB: in both
+  periods it is the low-correlation, positive-ZDR echo of insects and birds.
+
+### The point-target filter
+
+Seven counts were compared per sweep. Two columns are given for each: the
+pooled rates, and a comparison that is fair to flights of different lengths
+and to the time of day.
+
+- **Weighted difference.** Each flight's rate while airborne minus its rate
+  in the control hour, weighted by the sweeps behind it (a flight with `d`
+  airborne and `c` control sweeps weighs `d*c/(d+c)`), in percentage points.
+  Its p-value flips the sign of whole dates, because flights on one date
+  share weather and often sweeps.
+- **Other paths.** The same statistic with every flight given the path of a
+  flight that flew at least 2 km away, flight times unchanged, 30 times
+  over. Anything that follows the time of day rises under every path. A
+  drone is under one.
+
+| Count per sweep | Airborne / control | Weighted difference, own path (p) | Other paths, mean (range) | Own minus other (p) |
+|---|---|---|---|---|
+| Any echo | 84.3% / 85.1% | +0.0 (0.50) | -0.3 (-1.8 to +1.4) | +0.3 (0.41) |
+| Raised echo | 59.0% / 63.4% | -3.6 (0.98) | -0.4 (-2.1 to +1.9) | -3.1 (0.97) |
+| New echo | 33.2% / 31.4% | +0.2 (0.47) | +0.9 (-1.0 to +3.5) | -0.7 (0.65) |
+| Point filter fired | 46.8% / 43.5% | +2.3 (0.10) | +0.3 (-2.1 to +2.5) | +1.9 (0.13) |
+| A filter fired where it rarely does | 19.0% / 14.6% | +3.0 (0.024) | +1.8 (-0.6 to +4.4) | +1.0 (0.26) |
+| of which the point filter | 9.7% (213 of 2,198) / 5.7% (420 of 7,365) | +2.3 (0.017) | +0.4 (-1.1 to +2.0) | +1.8 (0.052) |
+| of which the ground-clutter filter | 12.0% / 10.2% | +1.7 (0.092) | +1.8 (+0.2 to +3.8) | -0.2 (0.58) |
+
+"Where it rarely does" means a gate in which no filter acted on at least
+three quarters of the past hour's sweeps.
+
+- **The ground-clutter filter's rise is a time-of-day effect.** It is as
+  large under other flights' paths as under the flight's own.
+- **The point filter's rise is not.** No draw of other paths reaches the
+  own-path value (0 of 30), and flight by flight the own path is 1.8 points
+  above the other paths (p 0.052). It has the same sign in the training and held-out halves
+  (+2.9 and +1.5 points) and in the earlier and later halves of the dates
+  (+3.4 and +0.5).
+- **It is larger where the beam is lower.** In a one-off split, gates whose
+  beam bottom is at or below 400 ft gave +3.0 points (own minus other +3.0,
+  p 0.066, 219 flights); gates between 400 and 1,097 ft gave +1.2 (own minus
+  other +0.9, p 0.15, 505 flights). In the low gates nearly all of the rise
+  is in the training half (+4.6 points against +0.4 held out).
+- **Raised echo is rarer under the flight's own path while it is airborne**
+  (-3.6 points; other paths -0.4), though unevenly: -5.8 in the training
+  half and -0.4 in the held-out half, and only in the gates above 400 ft
+  (-4.4 there, +0.5 below).
+
+**How much weight this carries.**
+
+- The planned count was "a filter fired where it rarely does". Splitting it
+  by filter came after seeing it rise, and the weighted statistic was chosen
+  after the equal-weight one (which gives +1.2 points for the point filter,
+  p 0.06).
+- About 40 comparisons were run in this section. One at p 0.02 is expected
+  by chance alone.
+- The own-minus-other test, the strictest, sits at p 0.052.
+- The effect is about two extra sweeps in a hundred. The point filter fires
+  under a path on nearly half of all sweeps anyway, on birds, aircraft and
+  towers. It cannot say that a given flight was seen.
+
+What makes it worth following is that it is the trace the physics predicts
+and no other was found: a small strong target that the radar removes and
+then notes having removed.
+
+### Why a visible target is missing from the files
+
+A point target of radar cross-section `s` fills a pulse volume `V` with an
+equivalent reflectivity `Ze = s * wavelength^4 / (pi^5 * 0.93 * V)`, where
+`V = pi * (range * beamwidth)^2 * gate / (8 ln 2)`.
+
+| | KHDC at 70 km | TMSY at 25 km |
+|---|---|---|
+| Pulse volume | 1.9e8 m3 | 4.9e6 m3 |
+| 0.01 m2 target at beam centre | about +13 dBZ | about +18 dBZ |
+| 0.03 m2 target at beam centre | about +18 dBZ | about +22 dBZ |
+| Weakest echo the radar can report at that range | about -7 dBZ | about -17 dBZ |
+| Synthetic moving target: share of held-out airborne sweeps flagged at 10 / 15 dBZ | 75% / 93% | 50% / 65% |
+| Synthetic slow target: share flagged at 5 / 10 dBZ | 76% / 93% | 79% / 96% |
+
+- Over the city KHDC's beam centre is 660 to 740 m up, so a drone at 120 m
+  sits near the lower half-power edge and loses about 6 dB, and is close to
+  the radar horizon. TMSY's beam, 195 to 324 m at its centre, covers drone
+  heights.
+- Echoes of the predicted strength are not in either radar's files. Either
+  the airframe reflects far less than a small quadcopter is measured to, or
+  the radars remove it.
+- Both radars do remove such echoes. The WSR-88D's point-clutter filter
+  compares each gate with gates around it and, where one stands out,
+  discards its power and interpolates from the neighbours. TDWR's
+  point-target filter interpolates over them in the base data and leaves no
+  flag, per the 2010 Lincoln Laboratory report on its processor. The
+  WSR-88D's threshold is an adaptable parameter between 0 and
+  30 dB; its setting at KHDC was not found.
+- The ground-clutter filter removes echo near zero velocity where the radar
+  judges a gate to be clutter, which is what a hovering airframe looks like.
+
+### Raw pulse data
+
+- KHDC was recording pulse (Level I) data locally throughout. Bit 5 of
+  halfword 14 of the radar status message is set in all five volumes
+  sampled between 2026-01-11 and 2026-11-28, and the interface document
+  defines that bit as local time-series recording.
+- Per the Radar Operations Center's 2023 paper, the recorder is a 2 TB
+  rolling buffer at the radar. Nothing is sent out in real time. The Center
+  picks cases, retrieves them, and deposits them at NCEI, where they are
+  public. A search of that archive's index found 48 sites and no KHDC.
+- No request route for outside researchers was found. A collection would
+  have to be arranged with the Center before the buffer is overwritten.
+- No public archive of TDWR pulse data was found.
+
+### Other radar sources
+
+A survey of everything that covers New Orleans and is free or cheap:
+
+| Source | Obtainable | Archive for the logged flights | Could it see a 2 kg drone below 334 m? |
+|---|---|---|---|
+| FAA airport radar recordings (New Orleans approach control), by FOIA | By request, with fees | Last 45 days only | Unknown. The only route to raw radar plots; the radar's sensitivity is ample, its clutter rejection and tracker are the obstacles |
+| FAA SWIM terminal track feed (STDDS TAIS) | Free, self-service sign-up | None, live only | Unlikely. Tracks without a flight plan are published; tracks without a transponder are unconfirmed |
+| Own marine FMCW radar at a launch site | Buy, about $500 to $2,000 | None | Yes, to about 250 to 400 m in a published test with a DJI Phantom |
+| Passive radar with a software-defined radio and TV transmitters | Build, about $450 to $700 | None | Unproven at this cost. Professional systems report 1.6 to 5 km; hobby builds show aircraft only |
+| 60 GHz radar module | Buy, about $150 to $300 | None | Yes, to about 80 m |
+| Other NEXRAD sites | Free | Yes | No. Beam centres over the city are 3.4 km up or more |
+| Private X-band network (Chauvin) | Commercial | Unknown | No. Beam about 1 km up; no public base data |
+| ADS-B archives | Free | Yes | No. Drones are barred from broadcasting; useful only to label aircraft |
+| Satellite radar, port and Coast Guard radar, TV-station radar | - | - | No, or not public |
+
+- FAA terminal facilities must record tracking messages and target reports
+  and keep them 45 days, and FOIA requests for radar data are answered in
+  the data's native format. 332 of the 769 flights analysed here took off
+  on or after 2026-10-19, 45 days before this was written, so a request
+  made now could cover nearly half of them, and each day of delay loses
+  flights. A draft request and the list of flight times are in
+  `docs/faa-records-request.md` and `docs/faa-records-request-windows.csv`.
+- The feed and the hardware options can only be tested on flights yet to
+  come.
+
+### Inference
+
+- **The radars see the drones and delete them.** This rests on the
+  reflectivity a drone should produce, the documented point filters, the
+  synthetic-target results, and the point-filter count. The drones'
+  cross-section was not measured, and the count is not established.
+- **Raised and slow echoes are rarer under a path during a flight because
+  the point filter smooths the gates around the target.** The heights
+  argue against it: the point-filter rise is largest in the gates below
+  400 ft and the raised-echo deficit is in the gates above. An alternative
+  is that flights are launched in calmer air. Neither was tested.
+- **Pulse data, or moment data with the point filter off, would settle it.**
+  Neither is public for KHDC.
+
+### Not verified
+
+- The drones' radar cross-section. 0.01 to 0.03 m2 is the range measured
+  for small quadcopters, not for a Skydio X10.
+- That CFP code 1 is written for every gate the point filter replaces, and
+  the filter's threshold at KHDC.
+- The point-filter result. It needs a test fixed in advance on flights
+  logged after 2026-11-28: the weighted difference in "point filter fired
+  where no filter usually acts", own path minus other paths, one-sided,
+  flipping dates. At the size seen here that takes roughly 800 to 1,300 new
+  flights.
+- The split by beam height, the training and held-out halves, the earlier
+  and later halves, and the status-bit check were one-off scripts, not
+  pipeline steps. The split used 20 draws of other paths, not 30.
+- Whether New Orleans approach control is one of the facilities in the SWIM
+  feed, which radar it uses, and whether its recordings hold returns with no
+  transponder. Hardware prices and the licence needed to run a marine radar
+  on land.
+- The survey of other sources and the sensitivity table were compiled by
+  research sub-agents. Re-read for this report: the FAA order's retention
+  and FOIA paragraphs, the interface document's CFP and status-bit
+  definitions, the point-target passage of the TDWR report, and the
+  arithmetic of the table. The rest was not re-read.
+- No public study detecting a small drone in operational NEXRAD or TDWR
+  data was found. A search cannot prove there is none.
+
+### Sources
+
+- WSR-88D interface control document for the RDA/RPG, 2620002AA (CFP codes,
+  status message):
+  <https://www.roc.noaa.gov/public-documents/icds/2620002AA.pdf>
+- Krause and others, "Acquisition and Archiving of WSR-88D Level 1 Data",
+  2023:
+  <https://ams.confex.com/ams/40RADAR/webprogram/Manuscript/Paper425995/KrauseEtAl_2023_AcquisitionAndArchivingOfWSR-88DLevel1Data.pdf>
+- NCEI, NEXRAD Level I event data:
+  <https://www.ncei.noaa.gov/metadata/geoportal/rest/metadata/item/gov.noaa.ncdc:C01597/html>
+- Cho, MIT Lincoln Laboratory ATC-363, 2010 (TDWR point-target filter):
+  <https://www.ll.mit.edu/sites/default/files/publication/doc/2018-12/Cho_2010_ATC-363_WW-20740.pdf>
+- Torres and Zrnic, NSSL reports 10 and 14 (WSR-88D point-clutter and
+  ground-clutter filters):
+  <https://www.nssl.noaa.gov/publications/rv-ambiguity/Report_10.pdf>,
+  <https://www.nssl.noaa.gov/publications/rv-ambiguity/Report_14.pdf>
+- Radar Operations Center, "NEXRAD Technical Information" (sensitivity):
+  <https://roc.noaa.gov/public-documents/wsr88d/NEXRAD-Technical-Information.pdf>
+- FAA Order JO 7210.3, paragraphs 12-2-1 and 12-2-2 (recording and 45-day
+  retention) and 4-8-2 (FOIA for radar data):
+  <https://www.faa.gov/air_traffic/publications/atpubs/foa_html/chap12_section_2.html>,
+  <https://www.faa.gov/air_traffic/publications/atpubs/foa_html/chap4_section_8.html>
+- FAA SWIM terminal data (STDDS):
+  <https://www.faa.gov/air_traffic/technology/swim/stdds>
+- Rudys and others, "Investigation of UAV Detection by Different Solid-State
+  Marine Radars", 2022: <https://www.mdpi.com/2079-9292/11/16/2502>
+- Martelli and others, DVB-T passive radar against small drones, 2020:
+  <https://iris.uniroma1.it/retrieve/e3835325-a050-15e8-e053-a505fe0a3de9/Martelli_Post-print_DVB-T-based_2020.pdf>
+- Orzel and others, drone observations with a polarimetric weather radar,
+  2017:
+  <https://ams.confex.com/ams/38RADAR/webprogram/Handout/Paper321077/AMS_2017_KOrzel_Final.pdf>
+- 14 CFR 107.53 (no ADS-B Out on small drones):
+  <https://www.law.cornell.edu/cfr/text/14/107.53>
+
 ## Files
 
 - `results/monitor_model.json`: the trained models, thresholds, bounds and
@@ -1006,6 +1337,14 @@ are taken away.
   every replayed alert with what could explain it and how it moved.
 - `results/blade_signature.json`: the spectrum-width check for rotor blades
   (`drone-radar blades`).
+- `results/slow_echo.json`: the path test with the speed floor removed, for
+  slow and hovering drones (`drone-radar slow`).
+- `results/surveillance_cut.json`: the path test on KHDC's surveillance
+  sweeps, with the dual-polarisation moments, the clutter-filter record and
+  the other-paths control (`drone-radar polar`).
+- `docs/faa-records-request.md`, `docs/faa-records-request-windows.csv`: a
+  draft FOIA request for the FAA's airport radar recordings, not sent, and
+  the logged flight times it covers.
 - `results/ceiling_400ft/`: the same two outputs for the 400 ft ceiling.
 - `results/one_radar/KHDC/`, `results/one_radar/TMSY/`: model, replay and the
   same two outputs with one radar run alone (`--radars`).

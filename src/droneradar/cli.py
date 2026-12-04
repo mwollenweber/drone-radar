@@ -17,8 +17,10 @@ from droneradar import (
     model,
     monitor,
     plots,
+    polar,
     radar,
     replay,
+    slow,
     unlogged,
     verify,
 )
@@ -70,6 +72,14 @@ def _steps() -> dict[str, tuple[str, Callable[[Path, Path], None]]]:
         "blades": (
             "test whether echoes under a flight are spectrally wider while it is airborne",
             blades.run,
+        ),
+        "slow": (
+            "repeat the path test with the speed floor removed, for slow and hovering drones",
+            slow.run,
+        ),
+        "polar": (
+            "test KHDC's surveillance sweeps: clean reflectivity, dual-pol, clutter-filter record",
+            polar.run,
         ),
     }
 

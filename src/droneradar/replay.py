@@ -205,6 +205,23 @@ def wet_times(cached: dict[str, tuple[list[str], list[float]]]) -> np.ndarray:
     return np.sort(np.array([moment for _, wet in cached.values() for moment in wet]))
 
 
+def dataset_with_scans(
+    data_dir: Path,
+) -> tuple[Dataset, dict[str, tuple[list[str], list[float]]]]:
+    """Load the flights and mark the wet periods from every radar's cached scans.
+
+    Args:
+        data_dir: Cache directory with flights, paths and cached scans.
+
+    Returns:
+        The dataset with its wet periods filled in, and :func:`cached_scans`.
+    """
+    data, _ = load_dataset(data_dir)
+    cached = cached_scans(data_dir / "scan")
+    data.wet_starts = wet_times(cached)
+    return data, cached
+
+
 def model_split(data: Dataset, record: dict[str, Any], site_id: str) -> Dataset:
     """Mark each flight as training or held-out the way one radar's model saw it.
 

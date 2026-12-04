@@ -118,6 +118,35 @@ whether echoes under a flight path are spectrally wider while the flight is
 airborne, the one trace rotor blades could leave in this data, and writes
 `results/blade_signature.json`.
 
+### Slow drones and KHDC's surveillance sweeps
+
+Two more steps test what the detector never reads:
+
+```bash
+.venv/bin/drone-radar --data-dir data/full slow
+.venv/bin/drone-radar --data-dir data/full --volume-dir data polar
+```
+
+`slow` repeats the path test with the speed floor removed, for drones that
+hover or fly across the beam: once for echo slower than 1 m/s and once for
+0 to 20 m/s. It needs the cached scans and writes `results/slow_echo.json`.
+
+`polar` reads the surveillance cut of KHDC's two lowest tilts from the raw
+volumes (every raw KHDC volume is read the first time; the result is cached
+under `data/full/polar/`). That cut carries reflectivity free of range
+folding, the dual-polarisation moments, and the radar's record of where its
+clutter and point-target filters acted. The step repeats the path test on
+them, then repeats it with every flight given another flight's path as a
+control, and writes `results/surveillance_cut.json`.
+
+Neither finds a usable detection. `polar` finds one weak, unconfirmed trace:
+the point-target filter fires slightly more often under a flight's own path
+while it is airborne. See
+[REPORT.md](REPORT.md#slow-drones-surveillance-sweeps-and-other-radar-sources),
+which also covers raw pulse data and other radar sources.
+[docs/faa-records-request.md](docs/faa-records-request.md) is a draft request
+for the FAA's airport radar recordings.
+
 ### Rebuilding the model
 
 The monitor loads `results/monitor_model.json`. To rebuild it from every
@@ -166,3 +195,7 @@ the latest run only.
 - `src/droneradar/unlogged.py`, `echoes.py`: the evaluation that treats echoes
   with no logged flight as unexplained, and the label-free checks on them
 - `src/droneradar/blades.py`: the spectrum-width check for rotor blades
+- `src/droneradar/slow.py`: the path test with the speed floor removed
+- `src/droneradar/polar.py`: KHDC's surveillance sweeps: reflectivity,
+  dual-polarisation moments and the clutter-filter record
+- `docs/`: a draft records request for the FAA's airport radar recordings

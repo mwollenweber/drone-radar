@@ -31,25 +31,13 @@ import pandas as pd
 from droneradar import config
 from droneradar.detect import paired_permutation
 from droneradar.grids import FEATURE_NAMES
-from droneradar.model import Dataset, collect_bags, load_dataset, per_flight, rate_summary
-from droneradar.replay import cached_scans, wet_times
+from droneradar.model import RATE_KEYS, Dataset, collect_bags, per_flight, rate_summary
+from droneradar.replay import dataset_with_scans
 from droneradar.timeutil import iso_utc
 
 log = logging.getLogger(__name__)
 
 OUTPUT_FILE = "blade_signature.json"
-
-_KEPT = (
-    "flights",
-    "hits_during",
-    "sweeps_during",
-    "rate_during",
-    "hits_control",
-    "sweeps_control",
-    "rate_control",
-    "likelihood_ratio",
-    "likelihood_ratio_ci95",
-)
 
 
 def flags() -> list[str]:
@@ -200,7 +188,9 @@ def compare(bags: pd.DataFrame) -> dict[str, Any]:
     out: dict[str, Any] = {"sweeps": len(bags)}
     for flag in flags():
         summary = rate_summary(per_flight(bags, flag), flag)
-        out[flag] = {key: summary[key] for key in _KEPT} | {"permutation": summary["permutation"]}
+        out[flag] = {key: summary[key] for key in RATE_KEYS} | {
+            "permutation": summary["permutation"]
+        }
     out["mean_width"] = mean_width(bags)
     return out
 
@@ -212,10 +202,8 @@ def run(data_dir: Path, results_dir: Path) -> None:
         data_dir: Cache directory with flights, paths and cached scans.
         results_dir: Receives ``blade_signature.json``.
     """
-    data, _ = load_dataset(data_dir)
+    data, cached = dataset_with_scans(data_dir)
     scan_dir = data_dir / "scan"
-    cached = cached_scans(scan_dir)
-    data.wet_starts = wet_times(cached)
     output: dict[str, Any] = {
         "generated_utc": iso_utc(pd.Timestamp.now(tz="UTC")),
         "max_altitude_ft": config.MAX_ALTITUDE_FT,
