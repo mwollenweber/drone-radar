@@ -151,6 +151,35 @@ which also covers raw pulse data and other radar sources.
 [docs/faa-records-request.md](docs/faa-records-request.md) is a draft request
 for the FAA's airport radar recordings.
 
+### FAA terminal-track trial
+
+A different radar: the FAA's own, at the airport. The FAA's SWIM Cloud
+Distribution Service publishes, free and live, what each approach-control
+radar system is tracking. An NOPD drone has no transponder, so it could be in
+that feed only as a track with no beacon code. This trial records the feed
+for a day or two and compares it with the logged flights. **It first ran
+against the live feed on 2026-12-04. The feed does carry tracks with no
+transponder for New Orleans. Whether the airport's radar forms one on a small
+drone 6 to 32 km away is not yet known.**
+
+It needs a free FAA account and a subscription.
+[swim-trial/README.md](swim-trial/README.md) has the sign-up, the steps, how
+to read the result and what has not been checked. In short:
+
+```bash
+swim-trial/swim.sh setup
+swim-trial/swim.sh record
+swim-trial/swim.sh summary
+swim-trial/swim.sh match
+```
+
+`setup` makes a working folder under `data.nosync/` with a small environment
+of its own (Solace's client and nothing else), the certificates the
+connection is verified against, and a file for the connection details.
+`record` keeps the airport radar's records over the city. `summary` counts
+them by kind. `match` compares the ones with no transponder against the
+logged flights.
+
 ### Rebuilding the model
 
 The monitor loads `results/monitor_model.json`. To rebuild it from every
@@ -202,4 +231,8 @@ the latest run only.
 - `src/droneradar/slow.py`: the path test with the speed floor removed
 - `src/droneradar/polar.py`: KHDC's surveillance sweeps: reflectivity,
   dual-polarisation moments and the clutter-filter record
+- `src/droneradar/tais.py`, `swim.py`: the FAA terminal-track trial: reading
+  the feed, and the summary and comparison with logged flights
 - `docs/`: a draft records request for the FAA's airport radar recordings
+- `swim-trial/`: the trial's own README, its run script, the example
+  connection file, and two checks that need no FAA account
