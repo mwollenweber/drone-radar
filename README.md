@@ -154,64 +154,30 @@ for the FAA's airport radar recordings.
 ### FAA terminal-track trial
 
 A different radar: the FAA's own, at the airport. The FAA's SWIM Cloud
-Distribution Service (SCDS) publishes, free and live, what each
-approach-control radar system is tracking: the TAIS service of the STDDS
-product. An NOPD drone has no transponder, so it could be in that feed only as
-a record with no beacon code. Whether the feed carries such records for New
-Orleans, and whether the airport's radar forms them on a small drone 6 to
-32 km away, is not known. This trial records the feed for a day or two to
-find out. **It has not yet been run against the live feed.**
+Distribution Service publishes, free and live, what each approach-control
+radar system is tracking. An NOPD drone has no transponder, so it could be in
+that feed only as a record with no beacon code. Whether the feed carries such
+records for New Orleans, and whether the airport's radar forms them on a
+small drone 6 to 32 km away, is not known. This trial records the feed for a
+day or two to find out. **It has not yet been run against the live feed.**
 
-It needs a free SCDS account (<https://portal.swim.faa.gov/home>) with a
-subscription to product STDDS, service TAIS, filtered to facility `MSY` if the
-portal offers a filter. The subscription's connection details go in a file
-that stays out of git:
-
-```
-SCDS_HOST=tcps://ems2.swim.faa.gov:55443
-SCDS_VPN=STDDS
-SCDS_USERNAME=...
-SCDS_PASSWORD=...
-SCDS_QUEUE=...
-```
-
-Recording needs Solace's client (`pip install solace-pubsubplus`) and nothing
-else this package depends on, so it can run from a small environment of its
-own:
+It needs a free FAA account and a subscription.
+[swim-trial/README.md](swim-trial/README.md) has the sign-up, the steps, how
+to read the result and what has not been checked. In short:
 
 ```bash
-python -m droneradar.swim trust
-python -m droneradar.swim record --env scds.env --hours 48
-python -m droneradar.swim summary
-python -m droneradar.swim match
+swim-trial/swim.sh setup
+swim-trial/swim.sh record
+swim-trial/swim.sh summary
+swim-trial/swim.sh match
 ```
 
-- `trust` splits this machine's root certificates into the `trust/` folder
-  the connection is verified against. The server's certificate is always
-  checked.
-- `record` keeps every record from the facility that lies over the city, in
-  hourly files under `tais/`. Beside them it writes `status.json` (each
-  minute: messages by kind, facility and topic, records kept by kind),
-  `record.log`, and the first raw messages of each kind under `samples/`. It
-  stops on Ctrl-C, after `--hours`, or after `--max-gb` (50 by default) has
-  arrived, which matters if the subscription could not be filtered and the
-  whole national feed comes in.
-- `summary` counts the records by kind: tracked or not, transponder or not.
-- `match` downloads the logged flights of the recorded period and counts the
-  records with no transponder within 750 m of each flight's path while it
-  was airborne, against the same path in the hour around it. Only time the
-  recorder was receiving counts. NOPD posts flights late, so run it again
-  once the flights of the recorded days appear.
-
-Things to know before running it:
-
-- Solace's client sends the login name and computer name of whoever runs it
-  to the broker when it connects. No setting was found that stops it.
-- The layout of the messages was taken from a public third-party client, not
-  from the FAA's schema. The saved samples are there to check it against.
-- A record with no position is counted and sampled but not stored.
-- A record with no logged flight is not noise. It may be an aircraft the log
-  does not list.
+`setup` makes a working folder under `data.nosync/` with a small environment
+of its own (Solace's client and nothing else), the certificates the
+connection is verified against, and a file for the connection details.
+`record` keeps the airport radar's records over the city. `summary` counts
+them by kind. `match` compares the ones with no transponder against the
+logged flights.
 
 ### Rebuilding the model
 
@@ -267,3 +233,5 @@ the latest run only.
 - `src/droneradar/tais.py`, `swim.py`: the FAA terminal-track trial: reading
   the feed, and the summary and comparison with logged flights
 - `docs/`: a draft records request for the FAA's airport radar recordings
+- `swim-trial/`: the trial's own README, its run script, the example
+  connection file, and two checks that need no FAA account
