@@ -100,6 +100,25 @@ def test_tracker_raises_cluster_on_third_hit_at_a_quiet_spot():
     assert cluster.mean_speed == 4.0
 
 
+def test_hover_tracker_labels_its_clusters_and_has_no_velocity():
+    tracker = tracking.Tracker("hover")
+    _quiet_history(tracker)
+    for minute in (31, 35):
+        sweep = _sweep(minute, [(LAT, LON)])
+        assert not tracker.add(
+            tracking.SweepHits(sweep.time, 0.3, sweep.lat, sweep.lon, sweep.dbz, np.full(1, np.nan))
+        )
+    sweep = _sweep(39, [(LAT, LON)])
+    clusters = tracker.add(
+        tracking.SweepHits(sweep.time, 0.3, sweep.lat, sweep.lon, sweep.dbz, np.full(1, np.nan))
+    )
+    assert len(clusters) == 1
+    assert clusters[0].channel == "hover"
+    assert np.isnan(clusters[0].mean_speed) and np.isnan(clusters[0].radial_velocity)
+    assert clusters[0].peak_dbz == 8.0
+    assert monitor.describe_velocity(clusters[0]).startswith("no Doppler velocity")
+
+
 def test_tracker_window_holds_three_six_minute_sweeps_when_one_runs_late():
     # TMSY's low sweeps come 359.9 s apart, with an occasional gap of up to 390 s.
     tracker = tracking.Tracker()
@@ -412,6 +431,37 @@ def test_alert_text_and_record_include_height_velocity_direction():
     assert record["height_low_m"] < record["height_high_m"]
     assert record["near_known_site"]
     assert 0.0 < record["confidence"] < 1.0
+
+
+def test_hover_alert_is_labelled_and_takes_the_base_rate_alone():
+    moving = tracking.Cluster(1_796_000_000.0, LAT, LON, 3, 5, 9.5, 4.2, radial_velocity=-4.2)
+    hovering = tracking.Cluster(
+        1_796_000_000.0,
+        LAT,
+        LON,
+        3,
+        5,
+        9.5,
+        float("nan"),
+        radial_velocity=float("nan"),
+        channel="hover",
+    )
+    calibration = {"TMSY": {"likelihood_ratio": 3.0, "likelihood_ratio_ci95": [2.0, 4.5]}}
+    assert monitor.confidence(moving, "TMSY", _log(), calibration) > monitor.confidence(
+        hovering, "TMSY", _log(), calibration
+    )
+    assert monitor.confidence(hovering, "TMSY", _log(), calibration) == pytest.approx(
+        _log().base_rate(LAT, LON)
+    )
+    text = monitor.format_alert(hovering, "TMSY", _log(), calibration)
+    assert text.startswith("=== SUSPECTED HOVERING DRONE ")
+    assert "Channel:     hover" in text
+    assert "Velocity:    no Doppler velocity" in text
+    assert "likelihood ratio 1 (the hover channel has no held-out calibration)" in text
+    record = monitor.alert_record(hovering, "TMSY", _log(), calibration)
+    assert record["channel"] == "hover"
+    assert monitor.alert_record(moving, "TMSY", _log(), calibration)["channel"] == "moving"
+    assert "Channel:     moving" in monitor.format_alert(moving, "TMSY", _log(), calibration)
 
 
 def test_describe_height_flags_a_beam_above_the_ceiling():

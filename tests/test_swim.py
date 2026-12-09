@@ -450,6 +450,47 @@ def test_record_command_keeps_a_log_beside_the_recording(tmp_path, monkeypatch, 
     assert logging.getLogger().handlers == before
 
 
+def _record_command(tmp_path):
+    env = tmp_path / "scds.env"
+    env.write_text(
+        "SCDS_HOST=tcps://example.test:55443\nSCDS_VPN=STDDS\nSCDS_USERNAME=someone\n"
+        "SCDS_PASSWORD=not-a-real-password\nSCDS_QUEUE=someone.STDDS.1234.OUT\n"
+    )
+    trust = tmp_path / "trust"
+    trust.mkdir()
+    (trust / "root.0").write_text("certificate")
+    return ["--out", str(tmp_path / "tais"), "--trust", str(trust), "record", "--env", str(env)]
+
+
+class AuthenticationError(Exception):
+    """Named like the error Solace's client raises for a refused sign-in."""
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        (RuntimeError("Session connect timeout"), 3, "could not connect in 2 attempts"),
+        (AuthenticationError("401"), 2, "the broker refused the sign-in"),
+    ],
+)
+def test_record_command_tells_a_broker_that_never_answers_from_a_refused_sign_in(
+    tmp_path, monkeypatch, capsys, case
+):
+    error, code, said = case
+
+    def connect(_settings, _deliver):
+        raise error
+
+    monkeypatch.setattr(tais, "connect", connect)
+    monkeypatch.setattr(tais.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(config, "SWIM_CONNECT_ATTEMPTS", 2)
+    monkeypatch.setattr(config, "SWIM_CONNECT_WAIT_S", 0.0)
+    assert swim.main(_record_command(tmp_path)) == code
+    printed = capsys.readouterr().err
+    assert said in printed
+    assert "not-a-real-password" not in printed
+
+
 def test_summary_command_says_what_to_do_when_nothing_is_recorded(tmp_path, capsys):
     out = tmp_path / "tais"
     assert swim.main(["--out", str(out), "summary"]) == 1

@@ -480,6 +480,39 @@ def gate_features(
     return features, usable
 
 
+def hover_gates(grid: SweepGrid, base_refl: np.ndarray) -> np.ndarray:
+    """Flag the reflectivity-only gates that could hold a hovering drone.
+
+    A hovering drone has no radial velocity, and the radars censor the
+    velocity of an echo in the clutter notch, so a hover would reach the
+    files as a gate with reflectivity and no velocity. Ground clutter looks
+    the same, but it is always there: a hover candidate must also be new,
+    at least :data:`config.HOVER_RISE_DB` above the gate's own median over
+    the baseline sweeps. These gates are the ones :func:`gate_features`
+    leaves out of its usable mask, so the two never score the same gate.
+
+    Args:
+        grid: The sweep.
+        base_refl: Median reflectivity of each gate over the baseline sweeps,
+            NaN where the gate was always empty.
+
+    Returns:
+        True for each gate that is in the detection band, point-like, without
+        a velocity, and risen above its baseline.
+    """
+    base = np.where(np.isfinite(base_refl), base_refl, config.EMPTY_GATE_DBZ)
+    with np.errstate(invalid="ignore"):
+        still = (
+            np.isfinite(grid.refl)
+            & ~np.isfinite(grid.velocity)
+            & (grid.refl >= config.HIT_DBZ_MIN)
+            & (grid.refl <= config.HIT_DBZ_MAX)
+            & (grid.refl - base >= config.HOVER_RISE_DB)
+        )
+    isolated = neighbour_count(grid.refl, config.POINT_NEIGHBOUR_DB) <= config.POINT_MAX_NEIGHBOURS
+    return still & isolated
+
+
 class SweepHistory:
     """The recent sweeps of each tilt, kept so a gate can be compared with its past."""
 

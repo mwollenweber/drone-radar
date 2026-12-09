@@ -140,6 +140,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print only alerts within 1 km of a known NOPD launch site",
     )
+    watch.add_argument(
+        "--hover",
+        action="store_true",
+        help="also raise alerts from the hover channel (reflectivity-only gates); "
+        "off by default, since the replay found it alerts about 14 times an hour on KHDC",
+    )
     return parser
 
 
@@ -178,6 +184,7 @@ def main(argv: list[str] | None = None) -> int:
             once=args.once,
             min_confidence=args.min_confidence,
             near_only=args.near_known_only,
+            hover=args.hover,
         )
         return 0
     steps = _steps()

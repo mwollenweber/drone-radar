@@ -192,8 +192,11 @@ def test_run_writes_the_counts_for_each_radar_with_a_model(tmp_path, monkeypatch
         seen.update(site=site_id, volumes=volumes, wet=data.wet_starts.size)
         return {thresholds[0]: _timeline()}
 
+    hover = _timeline()[:3]  # the control-hour alert and the one airborne alert
+
     monkeypatch.setattr(replay, "load_dataset", lambda _: (_dataset(), None))
     monkeypatch.setattr(replay, "replay_city", fake_replay)
+    monkeypatch.setattr(replay, "replay_hover", lambda *_: hover)
     replay.run(data_dir, results_dir)
     # KHDC has no model, so it is not replayed, but its rain still holds TMSY.
     assert seen == {"site": "TMSY", "volumes": ["TMSY20260102_030405_V08"], "wet": 1}
@@ -202,9 +205,16 @@ def test_run_writes_the_counts_for_each_radar_with_a_model(tmp_path, monkeypatch
     assert output["alerts"] == output["radars"]["TMSY"]["alerts"] == 4
     assert output["model_generated_utc"] == "2026-12-02T19:06:37Z"
     assert output["either_radar"]["all_flights"]["flights_alerted_airborne"] == 1
+    assert output["hover_alerts"] == output["radars"]["TMSY"]["hover"]["alerts"] == 2
+    assert output["radars"]["TMSY"]["hover"]["all_flights"]["flights_alerted_airborne"] == 1
+    assert output["radars"]["TMSY"]["hover"]["all_flights"]["flights_alerted_control"] == 1
+    assert output["hover_either_radar"]["all_flights"]["flights_alerted_control"] == 1
     flights = pd.read_csv(results_dir / replay.REPLAY_FLIGHTS_FILE)
     assert list(flights["flight_id"]) == ["a", "b"]
     assert set(flights["site"]) == {"TMSY"}
+    assert flights["hover_alerts_during"].tolist() == [1, 0]
+    assert flights["alerts_after"].tolist() == [1, 0]
+    assert flights["hover_alerts_after"].tolist() == [0, 0]
 
 
 def test_run_needs_a_model_file_and_cached_scans(tmp_path):
@@ -221,6 +231,7 @@ def test_run_takes_the_split_from_the_model_file(tmp_path, monkeypatch):
     _scan(data_dir / "scan" / "TMSY" / "TMSY20260102_030405_V08.npz", 0.0)
     monkeypatch.setattr(replay, "load_dataset", lambda _: (_dataset(), None))
     monkeypatch.setattr(replay, "replay_city", lambda *_, thresholds: {thresholds[0]: _timeline()})
+    monkeypatch.setattr(replay, "replay_hover", lambda *_: [])
     replay.run(data_dir, results_dir)
     output = json.loads((results_dir / replay.REPLAY_FILE).read_text())
     # Flight a, the one with the alert, is on a day this model did not train on.

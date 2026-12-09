@@ -28,7 +28,8 @@ cd "$work"
 export PYTHONPATH="$code"
 
 if [ "${1:-}" = setup ]; then
-  [ -x venv/bin/python ] || python3 -m venv venv
+  # SWIM_PYTHON names another Python 3.11 or later where python3 is older.
+  [ -x venv/bin/python ] || "${SWIM_PYTHON:-python3}" -m venv venv
   ./venv/bin/python -m pip install --quiet "solace-pubsubplus>=1.12,<2"
   ./venv/bin/python -m droneradar.swim --trust trust trust
   if [ ! -e scds.env ]; then

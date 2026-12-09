@@ -1,0 +1,423 @@
+{
+  "recorded_utc": [
+    "2026-12-04T16:01:22Z",
+    "2026-12-09T22:20:42Z"
+  ],
+  "records_with_no_transponder": 13205,
+  "match_radius_m": 750.0,
+  "hours_covered": 126.2,
+  "flights_logged_in_recording": 50,
+  "flights_usable": 50,
+  "pooled": {
+    "minutes_during": 597.29,
+    "minutes_control": 1302.62,
+    "records_during": 0,
+    "records_control": 1
+  },
+  "rate_per_minute_during": 0.0,
+  "rate_per_minute_control": 0.0008,
+  "flights_with_more_during": 0,
+  "flights_with_fewer_during": 5,
+  "flights": [
+    {
+      "flight_id": "e8b93265-c191-4bd5-9160-d1912ff332ec",
+      "takeoff_utc": "2026-12-04T19:00:31Z",
+      "minutes_during": 20.89,
+      "minutes_control": 107.0,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "acfc2d5d-8eda-41d9-91f5-c09563bb2727",
+      "takeoff_utc": "2026-12-04T22:46:04Z",
+      "minutes_during": 19.75,
+      "minutes_control": 61.66,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "88d9fa6d-9964-45e5-b2df-96793a50dafc",
+      "takeoff_utc": "2026-12-04T23:06:44Z",
+      "minutes_during": 4.18,
+      "minutes_control": 41.7,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "8d8806cd-c0ea-4e72-aa44-21906c139cfb",
+      "takeoff_utc": "2026-12-04T23:17:52Z",
+      "minutes_during": 14.64,
+      "minutes_control": 36.22,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "fc1b55fb-ebd2-4935-89d6-512114b785ac",
+      "takeoff_utc": "2026-12-04T23:47:11Z",
+      "minutes_during": 10.04,
+      "minutes_control": 20.24,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "3ca29954-7f3b-4a9c-b4e5-c4b7c20900e3",
+      "takeoff_utc": "2026-12-05T00:16:34Z",
+      "minutes_during": 9.65,
+      "minutes_control": 36.31,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "62adc77d-ba06-4051-a5f3-5bb51957f13d",
+      "takeoff_utc": "2026-12-05T00:51:26Z",
+      "minutes_during": 5.7,
+      "minutes_control": 56.04,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "ef858a7c-f361-40a4-83a7-487ea761af60",
+      "takeoff_utc": "2026-12-05T01:47:37Z",
+      "minutes_during": 17.73,
+      "minutes_control": 86.78,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "f5bccd90-2a6c-4ee3-8643-a5b02ffcf585",
+      "takeoff_utc": "2026-12-05T02:03:57Z",
+      "minutes_during": 2.92,
+      "minutes_control": 84.48,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "e7620b5c-c335-4f3d-b5f9-7968156e7560",
+      "takeoff_utc": "2026-12-06T15:24:37Z",
+      "minutes_during": 24.04,
+      "minutes_control": 83.2,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "03fd49a9-18b7-4aeb-aa2a-567be8eabcac",
+      "takeoff_utc": "2026-12-06T15:53:22Z",
+      "minutes_during": 19.08,
+      "minutes_control": 78.24,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "757cb970-64b0-4a60-920f-1d71767a61a9",
+      "takeoff_utc": "2026-12-06T21:01:13Z",
+      "minutes_during": 23.87,
+      "minutes_control": 84.59,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "707564cd-35f6-4f20-9f39-392f27fd2e48",
+      "takeoff_utc": "2026-12-06T21:27:07Z",
+      "minutes_during": 20.37,
+      "minutes_control": 81.09,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "3e4ecc1c-e705-4d67-817d-3722c0ee28c1",
+      "takeoff_utc": "2026-12-07T13:21:33Z",
+      "minutes_during": 7.69,
+      "minutes_control": 107.0,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "f130d8f4-57e1-4485-a3fb-85aeef509db6",
+      "takeoff_utc": "2026-12-07T15:09:34Z",
+      "minutes_during": 5.1,
+      "minutes_control": 77.26,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "6ec32d8e-21c0-4eb6-ace4-97f46067cc7e",
+      "takeoff_utc": "2026-12-07T15:11:15Z",
+      "minutes_during": 20.34,
+      "minutes_control": 79.45,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "6f0f695f-9205-4c42-9cbf-79fdb3d0e968",
+      "takeoff_utc": "2026-12-07T16:01:51Z",
+      "minutes_during": 11.58,
+      "minutes_control": 70.69,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "67e1b989-1e9b-4d78-aad5-f9bfaf5940a3",
+      "takeoff_utc": "2026-12-07T16:02:07Z",
+      "minutes_during": 12.6,
+      "minutes_control": 71.71,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "2ee62408-da37-486a-8b5f-d9bc1d4538ee",
+      "takeoff_utc": "2026-12-07T22:04:58Z",
+      "minutes_during": 6.98,
+      "minutes_control": 71.13,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "141fd26b-80a2-4bf0-8113-f32b16734372",
+      "takeoff_utc": "2026-12-07T22:10:58Z",
+      "minutes_during": 21.2,
+      "minutes_control": 65.13,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "743fc92a-d10b-48fa-903b-9e9855d923b3",
+      "takeoff_utc": "2026-12-07T22:16:26Z",
+      "minutes_during": 4.99,
+      "minutes_control": 59.66,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "4d3c2c60-ff7f-4061-8541-bde7eed73c46",
+      "takeoff_utc": "2026-12-07T22:25:27Z",
+      "minutes_during": 4.11,
+      "minutes_control": 50.64,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "5f2aa316-803c-431a-84b5-e4ec7804d1af",
+      "takeoff_utc": "2026-12-07T22:56:17Z",
+      "minutes_during": 13.96,
+      "minutes_control": 35.57,
+      "records_during": 0,
+      "records_control": 1
+    },
+    {
+      "flight_id": "6c8eb930-054e-4cc6-a61c-122e4edc049e",
+      "takeoff_utc": "2026-12-07T23:21:49Z",
+      "minutes_during": 12.9,
+      "minutes_control": 35.02,
+      "records_during": 0,
+      "records_control": 1
+    },
+    {
+      "flight_id": "988e3dd9-4c6c-41e2-b4c4-64cef8d58591",
+      "takeoff_utc": "2026-12-08T00:03:28Z",
+      "minutes_during": 4.65,
+      "minutes_control": 23.9,
+      "records_during": 0,
+      "records_control": 1
+    },
+    {
+      "flight_id": "031746eb-f47a-4629-9ce3-ce790a7150d1",
+      "takeoff_utc": "2026-12-08T00:29:15Z",
+      "minutes_during": 19.06,
+      "minutes_control": 39.34,
+      "records_during": 0,
+      "records_control": 1
+    },
+    {
+      "flight_id": "18f9daac-757c-4025-b8d1-977d43a5f30b",
+      "takeoff_utc": "2026-12-08T00:42:06Z",
+      "minutes_during": 17.69,
+      "minutes_control": 50.82,
+      "records_during": 0,
+      "records_control": 1
+    },
+    {
+      "flight_id": "274d58ca-5797-47b9-8fd8-35ec02c29f05",
+      "takeoff_utc": "2026-12-08T01:18:25Z",
+      "minutes_during": 7.08,
+      "minutes_control": 60.76,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "4f5aaa0e-cadd-45cf-8a11-118ebe8ada06",
+      "takeoff_utc": "2026-12-08T14:29:35Z",
+      "minutes_during": 19.47,
+      "minutes_control": 64.32,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "baea1737-540d-46b0-9e87-944cba0e59b8",
+      "takeoff_utc": "2026-12-08T14:37:37Z",
+      "minutes_during": 4.31,
+      "minutes_control": 56.28,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "de469527-32f4-4eaf-a2c6-201b4b689d6c",
+      "takeoff_utc": "2026-12-08T15:06:22Z",
+      "minutes_during": 10.41,
+      "minutes_control": 27.53,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "57b87cf8-1531-45d7-b5d2-888ddd4f65cb",
+      "takeoff_utc": "2026-12-08T15:14:27Z",
+      "minutes_during": 21.0,
+      "minutes_control": 29.71,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "ca306314-a7c9-4648-b379-99f3a8aa2292",
+      "takeoff_utc": "2026-12-08T15:37:45Z",
+      "minutes_during": 17.47,
+      "minutes_control": 34.34,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "2f5e0ea9-6350-4fc3-9d62-8b38831edf41",
+      "takeoff_utc": "2026-12-08T15:48:01Z",
+      "minutes_during": 8.85,
+      "minutes_control": 35.98,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "d54894be-3860-46cc-8cb7-a59831f58e23",
+      "takeoff_utc": "2026-12-08T16:07:26Z",
+      "minutes_during": 4.77,
+      "minutes_control": 39.33,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "0a29fdff-ebb4-438d-b16c-404b4a237578",
+      "takeoff_utc": "2026-12-08T17:04:32Z",
+      "minutes_during": 22.52,
+      "minutes_control": 39.64,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "0c93db01-2f38-4040-9c40-f6dae15e3881",
+      "takeoff_utc": "2026-12-08T17:37:04Z",
+      "minutes_during": 21.24,
+      "minutes_control": 59.03,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "2f0fccd1-1835-4dbc-b7aa-6d4c0729216c",
+      "takeoff_utc": "2026-12-08T18:05:42Z",
+      "minutes_during": 8.04,
+      "minutes_control": 47.0,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "6051a74d-e528-4cbf-b87d-17f7cacddcca",
+      "takeoff_utc": "2026-12-08T20:07:33Z",
+      "minutes_during": 6.74,
+      "minutes_control": 107.0,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "f9d6f2a3-79a2-42b4-aaa8-7df4c28f740b",
+      "takeoff_utc": "2026-12-08T21:51:31Z",
+      "minutes_during": 14.32,
+      "minutes_control": 64.43,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "3928c62d-3277-43a5-ada9-f3c63d4c4a3a",
+      "takeoff_utc": "2026-12-08T22:23:16Z",
+      "minutes_during": 23.96,
+      "minutes_control": 71.29,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "1fcbc5cb-5a30-4adc-bec9-6e602c5ca74f",
+      "takeoff_utc": "2026-12-08T22:53:28Z",
+      "minutes_during": 2.15,
+      "minutes_control": 51.43,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "41039d1a-d397-46cd-8373-be1bb80947c0",
+      "takeoff_utc": "2026-12-09T01:24:26Z",
+      "minutes_during": 11.36,
+      "minutes_control": 63.35,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "d2853725-7cbd-4a37-9cf2-289a0cc2a857",
+      "takeoff_utc": "2026-12-09T01:41:09Z",
+      "minutes_during": 14.55,
+      "minutes_control": 53.02,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "9b0c5648-28c5-4bb3-b9ae-cb88349338a5",
+      "takeoff_utc": "2026-12-09T01:59:23Z",
+      "minutes_during": 10.24,
+      "minutes_control": 34.79,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "7a83415d-4213-46d7-aef0-979ee6affa41",
+      "takeoff_utc": "2026-12-09T02:13:08Z",
+      "minutes_during": 6.32,
+      "minutes_control": 21.05,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "c4c7baf5-ae71-4400-b5c1-fbc13f86849c",
+      "takeoff_utc": "2026-12-09T02:42:12Z",
+      "minutes_during": 17.6,
+      "minutes_control": 10.55,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "ff3bdc12-dbda-49fa-95bf-ec6e3a461612",
+      "takeoff_utc": "2026-12-09T03:06:09Z",
+      "minutes_during": 12.44,
+      "minutes_control": 13.2,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "79c70f46-a993-4540-b355-e863a09174ef",
+      "takeoff_utc": "2026-12-09T03:26:06Z",
+      "minutes_during": 15.09,
+      "minutes_control": 35.8,
+      "records_during": 0,
+      "records_control": 0
+    },
+    {
+      "flight_id": "3062cce0-50d9-4a9b-b75f-0550840e8202",
+      "takeoff_utc": "2026-12-09T03:55:00Z",
+      "minutes_during": 7.94,
+      "minutes_control": 47.81,
+      "records_during": 0,
+      "records_control": 0
+    }
+  ]
+}

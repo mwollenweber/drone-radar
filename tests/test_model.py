@@ -86,6 +86,37 @@ def test_gate_features_measure_change_from_baseline():
     assert stationary["new_valid"] == 0.0
 
 
+def test_hover_gates_take_new_point_echoes_without_velocity():
+    refl = np.full((5, 7), np.nan, dtype=np.float32)
+    velocity = np.full((5, 7), np.nan, dtype=np.float32)
+    base = np.full((5, 7), np.nan)
+    refl[1, 1] = 8.0  # new, no velocity: a hover candidate
+    refl[1, 4] = 8.0  # new, but it moves: the model's gate, not this channel's
+    velocity[1, 4] = 5.0
+    refl[3, 1] = 8.0  # as strong as it has always been: clutter
+    base[3, 1] = 8.0 - config.HOVER_RISE_DB + 1.0
+    refl[0, 6] = config.HIT_DBZ_MAX + 1.0  # too strong for a drone
+    refl[2:5, 4:7] = 8.0  # new and still, but extended: its middle is not a point
+    grid = grids.SweepGrid(0.0, 0.3, refl, velocity, np.ones_like(refl))
+    found = grids.hover_gates(grid, base)
+    assert found[1, 1]
+    assert not found[1, 4] and not found[3, 1] and not found[0, 6] and not found[3, 5]
+    moving = grids.gate_features(grid, base, np.zeros_like(base))[1]
+    assert not (found & moving).any()
+    assert moving[1, 4]
+
+
+def test_hover_gates_rise_is_measured_against_the_empty_gate_level():
+    refl = np.full((3, 3), np.nan, dtype=np.float32)
+    velocity = np.full((3, 3), np.nan, dtype=np.float32)
+    base = np.full((3, 3), np.nan)
+    refl[1, 1] = config.EMPTY_GATE_DBZ + config.HOVER_RISE_DB - 0.5
+    grid = grids.SweepGrid(0.0, 0.3, refl, velocity, np.ones_like(refl))
+    assert not grids.hover_gates(grid, base).any()
+    refl[1, 1] = config.EMPTY_GATE_DBZ + config.HOVER_RISE_DB
+    assert grids.hover_gates(grid, base)[1, 1]
+
+
 def test_feature_stream_needs_a_baseline():
     stream = grids.FeatureStream()
     for minute in range(0, 4 * 5, 5):

@@ -644,7 +644,9 @@ def main(argv: list[str] | None = None) -> int:
         argv: Command line, without the program name; ``sys.argv`` if None.
 
     Returns:
-        Process exit code.
+        Process exit code: 2 for a mistake that running again will not fix
+        (missing settings, a refused sign-in), 3 if the broker never answered,
+        which a service manager may try again.
     """
     arguments = build_parser().parse_args(argv)
     logging.basicConfig(level=logging.INFO, format=_LOG_FORMAT)
@@ -657,6 +659,10 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger().addHandler(keep)
     try:
         return int(arguments.run(arguments))
+    # First, because it is itself an OSError: a broker that never answered is worth trying again.
+    except tais.UnreachableError as exc:
+        print(f"swim: {exc}", file=sys.stderr)
+        return 3
     # OSError covers a missing file, a refused connection and the flight layer's network and
     # HTTP errors; CalledProcessError is openssl failing while the certificates are built.
     except (ValueError, OSError, LayerError, subprocess.CalledProcessError) as exc:

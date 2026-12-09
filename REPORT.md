@@ -16,6 +16,11 @@ keeping; see
 Where the two earlier sections say "false alarm", read "echo with no logged
 flight": the log does not list everything in the air.
 
+The first flights logged after the model was built, 62 of them from
+2026-12-02 to 2026-12-09, were then scored by every detector, live and
+replayed. None detected them; see
+[First test on newly posted flights](#first-test-on-newly-posted-flights).
+
 **Null.** On the pre-registered primary comparison, neither radar shows a
 drone signature. Path-consistent moving point echoes appear over the logged
 flight paths about as often when no drone is logged as when one is.
@@ -488,6 +493,10 @@ step does not use the tracker.
   1.15 m/s over the ground, and only part of that is along the beam. A drone
   that hovers or moves slowly is therefore excluded by the detector itself,
   however strong its return, and the sensitivity figures say nothing about it.
+  (The slow-echo test below later removed the floor, and a hover channel on
+  the gates with no velocity at all was added on 2026-12-04. Neither finds
+  anything. See
+  [The hover channel](#reflectivity-only-gates-the-hover-channel).)
 - **KHDC's one favourable number is not reliable.** Its trained-model hit rate
   is higher while airborne (likelihood ratio 1.67), but the per-flight paired
   test is not significant (p = 0.20), its AUC interval includes chance, and at
@@ -547,7 +556,8 @@ excluded 1 after a rebuild.
   locations outside the distance bound.
 - How far behind real time the bucket runs, and so how late alerts are.
 - Detection of a hovering or slow drone. See the second point under
-  Inference above.
+  Inference above; the slow-echo test and the hover channel below are the
+  later attempts.
 - Ground elevation. Heights compare a beam measured above sea level with a
   ceiling defined above ground, taking the ground as sea level.
 - That the live rain hold reproduces the training exclusion. Alerts raised in
@@ -1026,7 +1036,10 @@ third, and surveys every other radar source that is free or cheap.
 
 - **Slow and hovering drones do not show.** With the speed floor removed,
   neither radar separates flights from the hour around them (held-out AUC
-  0.499 on KHDC, 0.483 on TMSY for echo slower than 1 m/s).
+  0.499 on KHDC, 0.483 on TMSY for echo slower than 1 m/s). Nor do the gates
+  with reflectivity and no velocity, where a hover would sit: a channel
+  built on them (added 2026-12-04) finds no more clusters under a path while
+  the drone is airborne than around it, and alerts 14 times an hour on KHDC.
 - **KHDC's clean reflectivity and its dual-polarisation data add nothing**
   (held-out AUC 0.500 with either).
 - **One thing in KHDC's files does move with the flights, weakly: the record
@@ -1095,6 +1108,88 @@ because the limit was compared at 32-bit precision. That run gave one
 nominally significant count on TMSY (any slow echo, per-flight difference
 +3.2 points, p 0.011). With the band corrected it is +1.6 points, p 0.16. A
 unit test now pins the band.
+
+### Reflectivity-only gates: the hover channel
+
+Added on 2026-12-04, after everything else in this report. Runs (UTC):
+analyze 2026-12-04T21:51:39Z, replay 2026-12-04T21:51:29Z. The design was
+fixed before either ran and nothing was changed afterwards except the
+monitor's default, noted at the end.
+
+The slow-echo test above still needs a velocity in the gate. But the radars
+censor the velocity of an echo that sits in the clutter notch, so a drone
+holding position would most likely reach the files as a gate that carries
+reflectivity and no velocity. On KHDC that is about three quarters of the
+path gates on Doppler sweeps (see
+[Other counts](#full-log-retest-and-live-monitor)); on TMSY about one in
+seven. None of them had been scored by anything.
+
+The hover channel scores them, in three places:
+
+- `drone-radar analyze` gains a third criterion, `hover`: a gate inside the
+  path mask, reflectivity in the -5 to 30 dBZ band, an isolated point-like
+  echo, and no velocity, on Doppler sweeps only. Ground clutter meets the
+  same description, so the criterion means something only against the
+  controls, through the same paired tests as the strict and loose criteria.
+- The replay and the live monitor add a second cluster tracker fed by
+  `grids.hover_gates`: the same gates, plus the requirement that the echo is
+  new, at least 6 dB (`HOVER_RISE_DB`) above the gate's median over the past
+  hour. That is what separates a hover from clutter in the live setting,
+  together with the tracker's quiet-period rule. An alert from this channel
+  is headed `SUSPECTED HOVERING DRONE` and carries `channel = hover` in the
+  alert log. Nothing is calibrated: its likelihood ratio is 1, so its
+  confidence is the base rate alone, and `drone-radar replay` is the only
+  measure of its alert rate. `--no-hover` turns the channel off.
+
+Two limits carry over from the slow-echo test. Nothing says that a hover's
+echo survives the clutter filter at all, and the logged flights are the only
+labels. One is new: a hover hit has no velocity, so the tracker's speed
+bound, and the apparent ground speed, come only from how the hits moved
+between sweeps.
+
+**Backtest (`analyze`, the 30 sampled flights).** The strict and loose
+results are unchanged. The hover criterion:
+
+| Sweeps with a hover hit under the path | KHDC | TMSY |
+|---|---|---|
+| Airborne | 48.6% (104 of 214) | 2.1% (5 of 242) |
+| Hour before/after | 48.3% (289 of 598) | 2.9% (19 of 653) |
+| No-flight day | 42.8% (213 of 498) | 4.0% (19 of 478) |
+| Paired difference vs before/after, p (one-sided) | -2.2 points, 0.70 | 0.0 points, 0.50 |
+| Paired difference vs no-flight day, p (one-sided) | +6.9 points, 0.13 | -1.1 points, 0.74 |
+
+On KHDC almost half of all sweeps have a point-like reflectivity-only echo
+in the path mask whether or not a drone is up: that is the clutter the
+backtest criterion, having no baseline, cannot set aside. On TMSY such
+echoes are rare and no more common while airborne.
+
+**Replay (`replay`, all 769 logged flights, with the 6 dB rise and the
+tracker).** The model's own counts are unchanged from the section above.
+
+| Hover channel | KHDC | TMSY |
+|---|---|---|
+| Alerts per armed hour (model, for comparison) | 13.65 (0.79) | 0.96 (0.63) |
+| Alerts, all days | 6,933 in 508 h | 395 in 413 h |
+| Flights with a hover alert at their path while airborne | 29 of 650 scored | 2 of 532 |
+| Flights with a hover alert at their path in a control hour | 137 of 636 | 5 of 534 |
+| Airborne sweeps with a hover cluster at the path | 1.7% (64 of 3,712) | 0.15% (3 of 2,013) |
+| Control sweeps with a hover cluster at the path | 2.4% (258 of 10,697) | 0.11% (5 of 4,690) |
+| Held-out flights alerted airborne / control | 9 of 275 / 63 of 288 | 1 of 210 / 1 of 225 |
+
+- **The channel separates nothing.** On KHDC a hover cluster sits at a
+  flight's path on a smaller share of sweeps while the drone is airborne
+  than in the hours around it; on TMSY the shares are 3 sweeps against 5.
+  Across both radars 31 flights had a hover alert at their path while
+  airborne and 139 in a control hour.
+- **On KHDC it is unusable live.** 13.7 alerts an hour against the 1 per
+  hour budget the model's threshold was set to. The 6 dB rise and the
+  quiet-period rule leave most of the reflectivity-only clutter standing:
+  KHDC's velocity censoring over the city comes and goes from sweep to
+  sweep, so a gate's median over the hour is often "empty" and almost any
+  echo in it counts as new.
+- **The one change made after the run:** the monitor now raises hover
+  alerts only with `--hover`. The code and the replay counts are kept, so
+  the channel can be read against a future log without rebuilding it.
 
 ### KHDC's surveillance sweeps
 
@@ -1351,8 +1446,121 @@ A survey of everything that covers New Orleans and is free or cheap:
 - 14 CFR 107.53 (no ADS-B Out on small drones):
   <https://www.law.cornell.edu/cfr/text/14/107.53>
 
+## First test on newly posted flights
+
+Added 2026-12-09 local time. Flight layer read 2026-12-09T22:28:03Z by replay
+run 20261209T222447Z, which finished 2026-12-09T22:38:17Z.
+
+By 2026-12-09 the city's ArcGIS flight layer listed 842 flights, 68 more
+than the copy the sections above used. The 62 with a takeoff on or after
+2026-12-02 are the first flights logged after the model was built
+(2026-12-03T17:57:59Z), so none of their days is a training day: every one
+of them is a held-out test. The Socrata log had not changed (742 rows, the
+latest takeoff 2026-11-05). Every detection route was scored against them.
+
+**Answer: none of them detects the flights.**
+
+| Detector | Flights with a detection at the path while airborne | Detections at the path in the control period |
+|---|---:|---:|
+| FAA terminal tracks with no transponder (SWIM) | 0 of 50 | 1 record in 1,303 minutes |
+| Live monitor on the server | 0 of 45 it could alert on | 3 flights |
+| Replay, model, KHDC | 0 of 54 scored | 0 of 57 |
+| Replay, model, TMSY | 0 of 43 scored (1 in the 13 minutes after landing) | 1 of 45 |
+| Replay, hover channel, KHDC | 5 of 54 scored | 12 of 57 |
+| Replay, hover channel, TMSY | 0 of 43 scored | 0 of 45 |
+
+"At the path" is within 750 m of the logged path. The control period is the
+hour before takeoff and the hour after landing, leaving out the 13 minutes
+after landing, as in the sections above.
+
+### FAA terminal tracks
+
+`swim-trial/swim.sh match`, on the recording from 2026-12-04T16:01:22Z to
+2026-12-09T22:20:42Z (126.2 hours with the recorder receiving). 50 logged
+flights fall in it, all usable. Of 13,205 records with no transponder, none
+was within 750 m of a path while the drone was airborne (597 minutes), and
+one was in the control periods (1,303 minutes). No flight had more while
+airborne than in its control period.
+
+### Live monitor
+
+The monitor's alert log (`alerts.csv`, pulled from the server) against the
+62 paths. The server took over at 2026-12-04T17:38Z, so 50 flights fall in
+its time; the monitor's own log shows it able to alert for most of the
+airborne time of 45 of them and suspended for rain for most of 3. The 12
+earlier flights were in the laptop's time, for which no status log was kept.
+
+- No alert within 750 m of any path while airborne. The nearest was 906 m,
+  on the flight of 2026-12-06T15:53Z, one of 15 alerts across the city in a
+  burst just before rain.
+- One flight (takeoff 2026-12-07T23:21Z) had an alert within 750 m in the
+  13 minutes after landing, at 2026-12-07T23:46:23Z. It was one of six
+  alerts across the city in the same sweep, near sunset.
+- Three flights had an alert at the path in the control period.
+
+The monitor raised 660 alerts from 2026-12-03 to 2026-12-09 (650 on TMSY,
+10 on KHDC), and withdrew 45 more for rain. That is about 4 an hour, where
+the replay in [Full-log retest and live monitor](#full-log-retest-and-live-monitor)
+led to an expectation of 0.7 an hour per radar. 402 of them fell between
+2026-12-05T18:00Z and 2026-12-06T18:00Z, spread across the city, in the day
+before rain arrived. The withdrawal only reaches back 30 minutes.
+
+### Replay of the model and the hover channel
+
+The live server runs without `--hover`, so the hover channel was tested
+only by replay. One run on an AWS analysis machine fetched the full flight
+log into a separate data directory (`data/dec`), kept the 62 new flights,
+downloaded and scanned their radar (876 volumes, 3.89 GB; 4 could not be
+scanned), and ran `drone-radar replay` with the model file committed in
+`results/monitor_model.json`. Nothing was retrained.
+
+- **Model.** KHDC raised 10 alerts in 39.4 armed hours and TMSY 129 in
+  28.5. No sweep had an active cluster at a path while the drone was
+  airborne, on either radar.
+- **Hover channel, TMSY.** No alerts at all in 28.5 armed hours.
+- **Hover channel, KHDC.** 654 alerts in 39.4 armed hours, 16.6 an hour. A
+  hover cluster sat at a path on 9 of 245 sweeps while the drone was
+  airborne (3.7%) and on 22 of 1,074 control sweeps (2.0%). Fisher's exact
+  test on those counts gives p = 0.16 (two-sided), and sweeps a few minutes
+  apart are not independent, so the true evidence is weaker still. Four of
+  the six flights with a cluster at their path while airborne flew on the
+  same night, 2026-12-09 from 01:24Z to 03:41Z. The strongest single case
+  is the flight of 2026-12-09T02:42Z: a cluster at the path on 3 of 9
+  airborne sweeps and 0 of 5 control sweeps.
+
+### Inference
+
+- **This is the held-out test the earlier sections could only simulate,
+  and it is null on every route.** The point-filter trace in
+  [The point-target filter](#the-point-target-filter) was not retested:
+  `polar` was not run on these flights, and 62 flights are far fewer than
+  the 800 to 1,300 that test needs.
+- **The hover channel should stay off on the live server.** At 16.6 alerts
+  an hour on KHDC it would send about 400 emails a day, and its excess
+  under the paths is not distinguishable from chance.
+- **The rise in live alerts before the rain of 2026-12-06 is most likely
+  clear-air echo (birds, insects or refraction ahead of the front).** None
+  of those alerts fell on a logged flight. That does not make them noise:
+  an echo with no logged flight may be an aircraft the log does not list.
+
+### Not verified
+
+- The live-monitor scoring and the Fisher test were one-off scripts, not
+  pipeline steps. The live scoring counts an alert at the path by its
+  reported position alone, without the replay's cluster rule.
+- Which part of each flight the monitor could alert for is read from its
+  status lines, written every two minutes, not from each volume.
+- The monitor on the server stopped and restarted at 2026-12-09T22:21:50Z
+  with no command from this work. The cause was not looked into.
+- The 2026-12-09T02:42Z hover case was not looked at in the radar data.
+
 ## Files
 
+- `results/new_flights_2026-12/`: the first test on newly posted flights.
+  `monitor_replay.json` and `monitor_replay_flights.csv` are the replay of
+  the 62 flights; `swim_match.json` is the FAA-track comparison;
+  `live_monitor_flights.csv` has one row per flight with the live
+  monitor's alerts at its path.
 - `results/monitor_model.json`: the trained models, thresholds, bounds and
   every full-log test result; the monitor loads it.
 - `results/model_flights.csv`: per-flight sweep and hit counts from the
@@ -1360,7 +1568,8 @@ A survey of everything that covers New Orleans and is free or cheap:
 - `results/model_sensitivity.json`: the synthetic-target sensitivity check.
 - `results/monitor_replay.json`, `results/monitor_replay_flights.csv`: the
   monitor's alert rule replayed over all cached radar (`drone-radar replay`):
-  alerts raised, and the flights with an alert at their path.
+  alerts raised, and the flights with an alert at their path. The hover
+  channel's counts sit under `hover` and in the `hover_` columns.
 - `results/flight_envelope.json`: speed and reach measured from the logged
   paths, with the sources for each bound.
 - `results/unlogged.json`, `results/unlogged_alerts.csv`: the evaluation that

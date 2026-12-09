@@ -1,7 +1,9 @@
 """Detection statistic, controls and the paired permutation test.
 
 A "hit" is defined once, in :func:`hit_cells`, from the thresholds in
-:mod:`droneradar.config`. Nothing here adapts to the data.
+:mod:`droneradar.config`. Nothing here adapts to the data. The ``hover``
+criterion was added on 2026-12-04, after the strict and loose results were
+known; it scores the gates the other two discard.
 """
 
 from __future__ import annotations
@@ -25,7 +27,7 @@ from droneradar.timeutil import iso_utc
 log = logging.getLogger(__name__)
 
 PERIODS = ("during", "prepost", "ctrlday")
-CRITERIA = ("strict", "loose")
+CRITERIA = ("strict", "loose", "hover")
 _SHIFTS = [(dr, dg) for dr in (-1, 0, 1) for dg in (-1, 0, 1) if (dr, dg) != (0, 0)]
 
 
@@ -58,13 +60,22 @@ def hit_cells(
     buffered: NDArray[np.bool_],
     alignment: NDArray[np.floating],
 ) -> dict[str, NDArray[np.bool_]]:
-    """Flag cells that look like a small moving target on the flight path.
+    """Flag cells that look like a small target on the flight path.
 
     The strict criterion needs all of: inside the buffered path mask; a
     reflectivity in the plausible band; a radial speed clear of zero; a radial
     speed the airframe could produce given how the path runs relative to the
     beam; and an isolated, point-like echo. The loose criterion keeps only
     the first three and is reported as a sensitivity check.
+
+    The hover criterion takes the gates both of those discard: inside the
+    mask, reflectivity in the band, an isolated point-like echo, and no
+    velocity at all. A hovering drone has no radial speed, and the radars
+    censor the velocity of an echo in the clutter notch, so this is what a
+    hover would look like in the files. Ground clutter looks the same, so the
+    criterion only means something against the controls. It must be read on
+    Doppler sweeps only: on a sweep with no velocity field every echo has no
+    velocity.
 
     Args:
         refl: Reflectivity, dBZ, NaN where censored.
@@ -73,21 +84,24 @@ def hit_cells(
         alignment: Largest radial alignment of the path near each cell.
 
     Returns:
-        Boolean grids keyed ``"strict"`` and ``"loose"``.
+        Boolean grids keyed ``"strict"``, ``"loose"`` and ``"hover"``.
     """
     with np.errstate(invalid="ignore"):
         speed = np.abs(velocity)
-        loose = (
+        in_band = (
             buffered
             & np.isfinite(refl)
-            & np.isfinite(velocity)
             & (refl >= config.HIT_DBZ_MIN)
             & (refl <= config.HIT_DBZ_MAX)
-            & (speed >= config.HIT_MIN_ABS_VELOCITY)
         )
+        loose = in_band & np.isfinite(velocity) & (speed >= config.HIT_MIN_ABS_VELOCITY)
         consistent = speed <= config.MAX_DRONE_SPEED * alignment + config.VELOCITY_TOLERANCE
     isolated = neighbour_count(refl, config.POINT_NEIGHBOUR_DB) <= config.POINT_MAX_NEIGHBOURS
-    return {"strict": loose & consistent & isolated, "loose": loose}
+    return {
+        "strict": loose & consistent & isolated,
+        "loose": loose,
+        "hover": in_band & ~np.isfinite(velocity) & isolated,
+    }
 
 
 def paired_permutation(
@@ -274,6 +288,9 @@ def sweep_table(
         buffered = data["buffered"][cut]
         hits = hit_cells(refl, velocity, buffered, data["alignment"][cut])
         moving = hits["loose"]
+        has_velocity = bool(data["has_velocity"][i])
+        # Without a velocity field every echo is "reflectivity only".
+        hover = hits["hover"] if has_velocity else np.zeros_like(hits["hover"])
         rho = data["cross_correlation_ratio"][cut][buffered]
         rows.append(
             {
@@ -285,13 +302,15 @@ def sweep_table(
                 "volume": str(data["volume"][i]),
                 "sweep": int(data["sweep"][i]),
                 "elevation_deg": round(float(data["elevation"][i]), 3),
-                "has_velocity": bool(data["has_velocity"][i]),
+                "has_velocity": has_velocity,
                 "n_gates": int(buffered.sum()),
                 "n_refl_valid": int(np.isfinite(refl[buffered]).sum()),
                 "n_velocity_valid": int(np.isfinite(velocity[buffered]).sum()),
                 "n_strict": int(hits["strict"].sum()),
                 "n_loose": int(moving.sum()),
+                "n_hover": int(hover.sum()),
                 "max_refl_moving": float(refl[moving].max()) if moving.any() else np.nan,
+                "max_refl_hover": float(refl[hover].max()) if hover.any() else np.nan,
                 "median_refl": float(np.nanmedian(refl[buffered]))
                 if np.isfinite(refl[buffered]).any()
                 else np.nan,
@@ -304,7 +323,8 @@ def sweep_table(
 def flight_rates(sweeps: pd.DataFrame) -> dict[str, float]:
     """Collapse one flight-radar sweep table into per-period rates.
 
-    Only Doppler sweeps count, since a hit needs a velocity.
+    Only Doppler sweeps count, since a hit needs a velocity, and a hover
+    candidate needs to know that the velocity field was there to censor.
 
     Args:
         sweeps: Output of :func:`sweep_table` with wet windows removed.
@@ -526,6 +546,7 @@ def run(data_dir: Path, results_dir: Path) -> None:
                 "VELOCITY_TOLERANCE",
                 "POINT_NEIGHBOUR_DB",
                 "POINT_MAX_NEIGHBOURS",
+                "HOVER_RISE_DB",
                 "PRECIP_DBZ",
                 "PRECIP_AREA_FRACTION",
                 "CONTROL_MINUTES",

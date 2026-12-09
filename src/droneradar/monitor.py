@@ -7,6 +7,15 @@ around precipitation over the city: for a while after a wet volume, and, since
 rain cannot be seen coming, by withdrawing the alerts raised just before one.
 Every alert carries a confidence grounded in the model's held-out test, not in
 the alert's own appearance.
+
+A second channel, added on 2026-12-04, watches the gates the model never
+scores: those with reflectivity and no velocity, where a hovering drone would
+sit. A new, point-like, velocity-free echo is a hover hit; the same cluster
+rule turns hover hits into alerts, labelled as such. The channel has no
+held-out calibration, so its confidence is the base rate alone. It is off
+unless ``--hover`` is given: replayed over the cached radar it raised about
+14 alerts an hour on KHDC and found no more clusters under a flight path
+while the drone was airborne than in the hours around it (REPORT.md).
 """
 
 from __future__ import annotations
@@ -27,7 +36,14 @@ import requests
 
 from droneradar import config, geometry, radar
 from droneradar.flights import FlightLog, load_flight_log
-from droneradar.grids import FeatureStream, SectorCache, scan_volume, sweep_hits, volume_precip
+from droneradar.grids import (
+    FeatureStream,
+    SectorCache,
+    hover_gates,
+    scan_volume,
+    sweep_hits,
+    volume_precip,
+)
 from droneradar.model import MODEL_FILE, Logistic, is_wet
 from droneradar.timeutil import iso_utc, nexrad_key_time
 from droneradar.tracking import Cluster, Tracker, load_boundary
@@ -131,9 +147,10 @@ def confidence(
         calibration: Output of :func:`load_calibration`.
 
     Returns:
-        A probability between 0 and 1.
+        A probability between 0 and 1. A hover-channel cluster has no
+        calibration, so its ratio is 1 and the confidence is the base rate.
     """
-    ratio = applied_ratio(calibration.get(site_id))
+    ratio = 1.0 if cluster.channel == "hover" else applied_ratio(calibration.get(site_id))
     return posterior(log_model.base_rate(cluster.lat, cluster.lon), ratio)
 
 
@@ -265,6 +282,11 @@ def describe_velocity(cluster: Cluster) -> str:
     Returns:
         The Doppler radial velocity and the apparent ground speed, if any.
     """
+    if np.isnan(cluster.radial_velocity):
+        radial = "no Doppler velocity (every hit was a reflectivity-only gate)"
+        if np.isnan(cluster.track_speed):
+            return f"{radial}; ground speed not estimated"
+        return f"{radial}; apparent ground speed {cluster.track_speed:.1f} m/s"
     toward = "toward" if cluster.radial_velocity < 0 else "away from"
     radial = (
         f"radial {abs(cluster.radial_velocity):.1f} m/s {toward} the radar "
@@ -315,6 +337,7 @@ def alert_record(
         "status": "alert",
         "time_utc": iso_utc(datetime.fromtimestamp(cluster.time, UTC)),
         "radar": site_id,
+        "channel": cluster.channel,
         "latitude": round(cluster.lat, 5),
         "longitude": round(cluster.lon, 5),
         "height_low_m": round(low),
@@ -353,7 +376,10 @@ def format_alert(
     prior = log_model.base_rate(cluster.lat, cluster.lon)
     chance = confidence(cluster, site_id, log_model, calibration)
     interval = held_out_interval(record)
-    if not record:
+    hovering = cluster.channel == "hover"
+    if hovering:
+        basis = "likelihood ratio 1 (the hover channel has no held-out calibration)"
+    elif not record:
         basis = "no model calibration found, likelihood ratio assumed 1"
     elif interval is None:
         basis = "likelihood ratio 1 (the held-out test had no usable flights to estimate it)"
@@ -381,11 +407,18 @@ def format_alert(
             f"{nearest[0].launches} logged launches)"
         )
     stamp = iso_utc(datetime.fromtimestamp(cluster.time, UTC))
+    what = "SUSPECTED HOVERING DRONE" if hovering else "SUSPECTED DRONE FLIGHT"
+    channel = (
+        "hover (new point echo with no Doppler velocity; uncalibrated)"
+        if hovering
+        else "moving (gate model over the score threshold)"
+    )
     return "\n".join(
         [
-            f"=== SUSPECTED DRONE FLIGHT {stamp} ===",
+            f"=== {what} {stamp} ===",
             f"Radar:       {site_id}, hits on {cluster.sweeps_hit} of {cluster.sweeps_seen} "
             f"Doppler sweeps in the last {config.CLUSTER_WINDOW_MIN:.0f} min",
+            f"Channel:     {channel}",
             f"Location:    {cluster.lat:.5f}, {cluster.lon:.5f} "
             f"(within about {config.CLUSTER_RADIUS_M:.0f} m)",
             f"Echo:        peak {cluster.peak_dbz:.1f} dBZ",
@@ -442,7 +475,11 @@ class RadarState:
         model: Fitted gate model.
         threshold: Score a gate must exceed to count as a hit.
         stream: Rolling per-gate baseline.
-        tracker: Cluster tracker.
+        tracker: Cluster tracker for the model's hits.
+        hover_tracker: Cluster tracker for hits on reflectivity-only gates.
+        hover: Whether hover clusters are returned at all. Off unless asked
+            for: the replay found the channel separates nothing and alerts
+            about 14 times an hour on KHDC.
         cache: Sector grids and the gates that fit the flight envelope.
         armed: Whether the last scored sweep had enough history behind it for
             an alert to be possible.
@@ -460,6 +497,8 @@ class RadarState:
         self.threshold = float(record["threshold"])
         self.stream = FeatureStream()
         self.tracker = Tracker()
+        self.hover_tracker = Tracker("hover")
+        self.hover = False
         self.cache = cache
         self.armed = False
         self.previous = float("-inf")
@@ -479,7 +518,8 @@ class RadarState:
             grid: The sweep on its sector grid.
 
         Returns:
-            Clusters not already alerted on; empty until a baseline exists.
+            Clusters not already alerted on, the model's first and then the
+            hover channel's; empty until a baseline exists.
         """
         result = self.stream.push(grid)
         found = self.cache.get(grid.tilt, grid.refl.shape)
@@ -489,11 +529,21 @@ class RadarState:
         features, usable = result
         if grid.time - self.previous > config.TRACKER_RESET_GAP_S:
             self.tracker = Tracker()
+            self.hover_tracker = Tracker("hover")
         self.previous = grid.time
         hit = np.where(usable & eligible, self.model.score(features), 0.0) > self.threshold
         active = self.tracker.add(sweep_hits(grid, sector, hit))
         self.armed = self.tracker.armed(grid.time)
-        return self.tracker.new_alerts(active)
+        alerts = self.tracker.new_alerts(active)
+        # The hover tracker sees the same sweeps, so it is armed when this one is.
+        # A baseline exists whenever push returned features.
+        base_refl = self.stream.baseline[0]  # type: ignore[index]
+        still = self.hover_tracker.add(
+            sweep_hits(grid, sector, hover_gates(grid, base_refl) & eligible)
+        )
+        if self.hover:
+            alerts.extend(self.hover_tracker.new_alerts(still))
+        return alerts
 
     def forget_between(self, start: float, end: float) -> None:
         """Discard the sweeps in a period from the baseline and the tracker.
@@ -504,6 +554,7 @@ class RadarState:
         """
         self.stream.forget_between(start, end)
         self.tracker.forget_between(start, end)
+        self.hover_tracker.forget_between(start, end)
         self.armed = False
 
 
@@ -983,6 +1034,7 @@ def run(
     once: bool = False,
     min_confidence: float = 0.0,
     near_only: bool = False,
+    hover: bool = False,
 ) -> None:
     """Watch the radar bucket and print an alert for each suspected flight.
 
@@ -993,8 +1045,12 @@ def run(
         once: Process what is available now and return.
         min_confidence: Print only alerts at or above this probability.
         near_only: Print only alerts near a known NOPD launch site.
+        hover: Whether to raise alerts from the hover channel as well. Off by
+            default; see the module docstring.
     """
     watcher = Monitor(data_dir, results_dir)
     watcher.min_confidence = min_confidence
     watcher.near_only = near_only
+    for state in watcher.states.values():
+        state.hover = hover
     watcher.watch(interval_s, once)

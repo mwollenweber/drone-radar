@@ -72,6 +72,28 @@ def test_hit_cells_rejects_censored_velocity():
     assert not detect.hit_cells(refl, vel, buffered, alignment)["loose"].any()
 
 
+def test_hover_takes_only_the_reflectivity_only_gate():
+    refl, vel, buffered, alignment = _hit_inputs()
+    hits = detect.hit_cells(refl, vel, buffered, alignment)
+    assert not hits["hover"].any()  # it has a velocity: the moving criteria own it
+    vel[3, 4] = np.nan
+    hits = detect.hit_cells(refl, vel, buffered, alignment)
+    assert hits["hover"].sum() == 1 and hits["hover"][3, 4]
+    assert not hits["strict"].any() and not hits["loose"].any()
+
+
+def test_hover_needs_the_band_the_mask_and_a_point_echo():
+    refl, vel, buffered, alignment = _hit_inputs()
+    vel[:] = np.nan
+    refl[3, 4] = config.HIT_DBZ_MAX + 1.0
+    assert not detect.hit_cells(refl, vel, buffered, alignment)["hover"].any()
+    refl[3, 4] = 10.0
+    refl[0, 0] = 10.0  # outside the path mask
+    assert detect.hit_cells(refl, vel, buffered, alignment)["hover"].sum() == 1
+    refl[2:5, 3:6] = 10.0  # an extended echo: its middle is not a point
+    assert not detect.hit_cells(refl, vel, buffered, alignment)["hover"][3, 4]
+
+
 def test_hit_cells_path_consistency():
     refl, vel, buffered, alignment = _hit_inputs()
     alignment[:] = 0.1  # path runs almost across the beam: at most 2 + 1 m/s radial
@@ -128,6 +150,7 @@ def test_flight_rates_counts_only_doppler_sweeps():
             "has_velocity": [True, True, False, True, True, True],
             "n_strict": [1, 0, 5, 0, 0, 2],
             "n_loose": [3, 0, 5, 1, 0, 2],
+            "n_hover": [0, 2, 9, 0, 0, 0],
             "n_gates": [10, 10, 10, 10, 10, 10],
             "n_velocity_valid": [5, 0, 0, 10, 0, 2],
             "max_refl_moving": [12.0, np.nan, 40.0, 4.0, np.nan, 8.0],
@@ -140,6 +163,8 @@ def test_flight_rates_counts_only_doppler_sweeps():
     assert rates["rate_loose_prepost"] == 0.5
     assert rates["rate_strict_prepost"] == 0.0
     assert rates["rate_strict_ctrlday"] == 1.0
+    assert rates["rate_hover_during"] == 0.5  # the sweep without velocity does not count
+    assert rates["rate_hover_prepost"] == 0.0
     assert rates["velocity_coverage_during"] == 0.25
     assert rates["mean_peak_dbz_during"] == 12.0
     assert rates["mean_peak_dbz_prepost"] == 4.0
